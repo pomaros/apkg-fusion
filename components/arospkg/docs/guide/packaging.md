@@ -129,10 +129,11 @@ Size limits (`src/libpkg/limits.h`):
 
 | limit | value |
 |---|---|
-| download | 64 MiB |
-| one member, unpacked, in a ZIP | 128 MiB (64 MiB before 0.6) |
-| one member, unpacked, in an LHA | 64 MiB |
-| all members, unpacked | 256 MiB |
+| download, a ZIP | 1 GiB (64 MiB up to 0.8.5) |
+| download, an LHA | 256 MiB (64 MiB up to 0.8.5) |
+| one member, unpacked, in a ZIP | 1 GiB (128 MiB up to 0.8.5, 64 MiB before 0.6) |
+| one member, unpacked, in an LHA | 256 MiB (64 MiB up to 0.8.5) |
+| all members, unpacked | 2 GiB (256 MiB up to 0.8.5) |
 | the drawer icon | 1 MiB |
 | files in the package | 2048 |
 | a path inside the package | 255 bytes |
@@ -170,6 +171,9 @@ What the client does with them, in 0.3:
 - A member over 64 MiB unpacked is refused by clients before 0.6. The
   catalogue lists such an entry only in `index-v3.json`, with the client
   feature `large-members`.
+- An archive over a limit of clients up to 0.8.5 (see the table above) is
+  listed only in `index-v3.json`, with the client feature `large-archives`.
+  Use ZIP for a large package: an LHA archive is read into memory whole.
 
 ## 3. Target: `arch`, `abi`, `requires_system`
 
