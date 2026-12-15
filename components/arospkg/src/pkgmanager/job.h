@@ -20,12 +20,15 @@ typedef enum { JOB_NONE, JOB_INSTALL, JOB_REMOVE, JOB_UPDATE,
                JOB_COMMON_DISCOVER, JOB_COMMON_RECOMPARE, JOB_COMMON_SOURCE_LOAD, JOB_COMMON_ATTESTATION,
                JOB_COMMON_SELF_UPDATE, JOB_COMMON_SOURCE_INSTALL,
                JOB_COMMON_SOURCE_ADD, JOB_COMMON_SOURCE_REMOVE,
-               JOB_COMMON_SOURCE_LIST } job_kind;
+               JOB_COMMON_SOURCE_LIST,
+               /* PkgManager 0.9: every enabled Software Source at once */
+               JOB_COMMON_SOURCES_REFRESH, JOB_COMMON_UPGRADE_ALL } job_kind;
 #ifdef APKG_FUSION
 /* ARexx mutations still use the window's common-plan approval flow. */
 static inline job_kind job_for_common_rexx(rx_cmd command) {
     switch (command) {
-    case RXC_UPDATE: return JOB_COMMON_DISCOVER;
+    case RXC_UPDATE: return JOB_COMMON_SOURCES_REFRESH;
+    case RXC_UPGRADEALL: return JOB_COMMON_UPGRADE_ALL;
     case RXC_INSTALL: case RXC_UPGRADE: return JOB_COMMON_SOURCE_INSTALL;
     case RXC_REMOVE: return JOB_REMOVE;
     case RXC_RUN: return JOB_RUN;
@@ -42,6 +45,7 @@ static inline int job_uses_common_engine(job_kind kind) {
     case JOB_COMMON_ATTESTATION: case JOB_COMMON_SELF_UPDATE:
     case JOB_COMMON_SOURCE_INSTALL: case JOB_COMMON_SOURCE_ADD:
     case JOB_COMMON_SOURCE_REMOVE: case JOB_COMMON_SOURCE_LIST:
+    case JOB_COMMON_SOURCES_REFRESH: case JOB_COMMON_UPGRADE_ALL:
         return 1;
     default: return 0;
     }
@@ -96,6 +100,9 @@ typedef struct {
 #ifdef APKG_FUSION
     const pm_common_catalogue *common_observation; /* UI retains until PM_DONE */
     apkg_cancel    *common_cancel; /* UI owns until PM_DONE; worker borrows */
+    /* JOB_COMMON_UPGRADE_ALL: the names the user confirmed, one per line;
+       UI-owned until PM_DONE. Each plan of the list is approved as made. */
+    const char     *common_names;
 #endif
     su_job         *su;         /* JOB_SU_*: the window's record of the update */
 } job;
@@ -131,6 +138,10 @@ typedef struct pm_msg_s {
     int            common_total_known, common_status, common_outcome;
     int            common_profile_saved; /* successful atomic settings write */
     char           note[200];   /* a replacement recovery finished when the root was opened */
+    /* JOB_COMMON_UPGRADE_ALL: how many, how many done, failed, the first
+       failure's name, and whether a cancel stopped the rest. */
+    int            all_n, all_done, all_failed, all_stopped;
+    char           all_first[256];
 } pm_msg;
 
 /* Start the worker process for `j`. Returns 0 on success; the worker will
