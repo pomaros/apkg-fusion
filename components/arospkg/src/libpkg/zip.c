@@ -65,19 +65,19 @@ static int write_member(FILE *f, unsigned method, unsigned csz, unsigned usz, un
     int zr = Z_OK, rc = -1;
 
     if (method != 0 && method != 8) {
-        snprintf(why, 160, "unsupported compression %u in %s", method, name); return -1;
+        snprintf(why, 160, "unsupported compression %u in %.100s", method, name); return -1;
     }
-    if (!(o = fopen(full, "wb"))) { snprintf(why, 160, "cannot write %s", full); return -1; }
+    if (!(o = fopen(full, "wb"))) { snprintf(why, 160, "cannot write %.100s", full); return -1; }
     memset(&z, 0, sizeof z);
     if (method == 8 && inflateInit2(&z, -15) != Z_OK) {
         fclose(o); snprintf(why, 160, "inflateInit failed"); return -1;
     }
     while (left > 0 || (method == 8 && zr != Z_STREAM_END)) {
         size_t n = left > CHUNK ? CHUNK : left, got = 0;
-        if (n && (got = fread(in, 1, n, f)) != n) { snprintf(why, 160, "short read in %s", name); goto done; }
+        if (n && (got = fread(in, 1, n, f)) != n) { snprintf(why, 160, "short read in %.100s", name); goto done; }
         left -= (unsigned long)got;
         if (method == 0) {
-            if (fwrite(in, 1, got, o) != got) { snprintf(why, 160, "write failed: %s", full); goto done; }
+            if (fwrite(in, 1, got, o) != got) { snprintf(why, 160, "write failed: %.100s", full); goto done; }
             sum = crc32(sum, in, (uInt)got);
             written += got;
             continue;
@@ -88,24 +88,24 @@ static int write_member(FILE *f, unsigned method, unsigned csz, unsigned usz, un
             z.next_out = outb; z.avail_out = CHUNK;
             zr = inflate(&z, Z_NO_FLUSH);
             if (zr != Z_OK && zr != Z_STREAM_END && !(zr == Z_BUF_ERROR && left > 0)) {
-                snprintf(why, 160, "inflate failed for %s", name); goto done;
+                snprintf(why, 160, "inflate failed for %.100s", name); goto done;
             }
             have = CHUNK - z.avail_out;
-            if (written + have > usz) { snprintf(why, 160, "member larger than declared: %s", name); goto done; }
-            if (have && fwrite(outb, 1, have, o) != have) { snprintf(why, 160, "write failed: %s", full); goto done; }
+            if (written + have > usz) { snprintf(why, 160, "member larger than declared: %.100s", name); goto done; }
+            if (have && fwrite(outb, 1, have, o) != have) { snprintf(why, 160, "write failed: %.100s", full); goto done; }
             sum = crc32(sum, outb, (uInt)have);
             written += have;
         } while (z.avail_out == 0 && zr != Z_STREAM_END);
         if (zr != Z_STREAM_END && left == 0 && z.avail_in == 0) {
-            snprintf(why, 160, "inflate failed for %s", name); goto done;
+            snprintf(why, 160, "inflate failed for %.100s", name); goto done;
         }
     }
-    if (written != usz) { snprintf(why, 160, "member size differs from the directory: %s", name); goto done; }
-    if (sum != crc) { snprintf(why, 160, "CRC mismatch in %s", name); goto done; }
+    if (written != usz) { snprintf(why, 160, "member size differs from the directory: %.100s", name); goto done; }
+    if (sum != crc) { snprintf(why, 160, "CRC mismatch in %.100s", name); goto done; }
     rc = 0;
 done:
     if (method == 8) inflateEnd(&z);
-    if (fclose(o) != 0 && rc == 0) { snprintf(why, 160, "close failed: %s", full); rc = -1; }
+    if (fclose(o) != 0 && rc == 0) { snprintf(why, 160, "close failed: %.100s", full); rc = -1; }
     return rc;
 }
 
@@ -145,7 +145,7 @@ static int extract(const char *archive, const char *dest, const char *strip,
     int rc = -1;
 
     why[0] = 0;
-    if (!f) { snprintf(why, 160, "cannot open %s", archive); return -1; }
+    if (!f) { snprintf(why, 160, "cannot open %.100s", archive); return -1; }
     fseek(f, 0, SEEK_END); size = ftell(f);
 
     /* End of central directory: no ZIP comment is assumed, then a short scan. */
@@ -175,7 +175,7 @@ static int extract(const char *archive, const char *dest, const char *strip,
             if (rd32(cd + off) != 0x02014b50) { snprintf(why, 160, "bad directory entry %u", k); goto out; }
             if (nlen >= sizeof name) { snprintf(why, 160, "member name too long"); goto out; }
             memcpy(name, cd + off + 46, nlen); name[nlen] = 0;
-            if (unsafe_name(name)) { snprintf(why, 160, "unsafe member path: %s", name); goto out; }
+            if (unsafe_name(name)) { snprintf(why, 160, "unsafe member path: %.100s", name); goto out; }
             /* Every member's PATH is checked whatever is being extracted, but
                a size limit only means something for what is actually written.
                Applying the single-member limit to the whole archive refused
@@ -183,10 +183,10 @@ static int extract(const char *archive, const char *dest, const char *strip,
                candidates, on AROS One, 2026-09-19. */
             if (only && strcmp(name, only) != 0) { off += 46 + nlen + elen + clen; continue; }
             if (max_file > 0 && (long)usz > max_file) {
-                snprintf(why, 160, "member over size limit: %s", name); goto out;
+                snprintf(why, 160, "member over size limit: %.100s", name); goto out;
             }
             if (rd16(cd + off + 10) == 0 && rd32(cd + off + 20) != usz) {
-                snprintf(why, 160, "stored member with a bad size: %s", name); goto out;
+                snprintf(why, 160, "stored member with a bad size: %.100s", name); goto out;
             }
             total += (long)usz;
             if (max_total > 0 && total > max_total) {
@@ -245,15 +245,15 @@ static int extract(const char *archive, const char *dest, const char *strip,
 extract_one:
             fseek(f, (long)lho, SEEK_SET);
             if (fread(lh, 1, 30, f) != 30 || rd32(lh) != 0x04034b50) {
-                snprintf(why, 160, "bad local header for %s", name); goto out;
+                snprintf(why, 160, "bad local header for %.100s", name); goto out;
             }
             fseek(f, (long)(lho + 30 + rd16(lh + 26) + rd16(lh + 28)), SEEK_SET);
 
             if (write_member(f, method, csz, usz, crc, name, full, why) != 0) goto out;
-            if (cb && cb(rel, full, user) != 0) { snprintf(why, 160, "aborted at %s", rel); goto out; }
+            if (cb && cb(rel, full, user) != 0) { snprintf(why, 160, "aborted at %.100s", rel); goto out; }
         }
     }
-    if (only && !found) { snprintf(why, 160, "no member %s in the archive", only); goto out; }
+    if (only && !found) { snprintf(why, 160, "no member %.100s in the archive", only); goto out; }
     rc = 0;
 out:
     free(cd);

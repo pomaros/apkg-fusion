@@ -393,19 +393,19 @@ static int write_member(const unsigned char *d, const lha_ent *e,
         memcpy(out, d + e->data, (size_t)e->usize);
     } else {
         int bits = method_dicbits(e->method);
-        if (bits < 0) { snprintf(why, 160, "unsupported compression %s", e->method); return -1; }
+        if (bits < 0) { snprintf(why, 160, "unsupported compression %.100s", e->method); return -1; }
         out = (unsigned char *)malloc((size_t)(e->usize ? e->usize : 1));
         if (!out) { snprintf(why, 160, "out of memory"); return -1; }
         if (lzh_decode(d + e->data, e->csize, out, e->usize, bits, why) != 0) { free(out); return -1; }
     }
     f = fopen(path, "wb");
-    if (!f) { snprintf(why, 160, "cannot write %s", path); free(out); return -1; }
+    if (!f) { snprintf(why, 160, "cannot write %.100s", path); free(out); return -1; }
     if (e->usize && fwrite(out, 1, (size_t)e->usize, f) != (size_t)e->usize) {
-        snprintf(why, 160, "write failed: %s", path);
+        snprintf(why, 160, "write failed: %.100s", path);
         fclose(f); free(out); return -1;
     }
     rc = fclose(f) == 0 ? 0 : -1;
-    if (rc != 0) snprintf(why, 160, "close failed: %s", path);
+    if (rc != 0) snprintf(why, 160, "close failed: %.100s", path);
     free(out);
     return rc;
 }
@@ -436,24 +436,24 @@ static int extract(const char *archive, const char *dest, const char *strip,
     lha_ent e;
 
     why[0] = 0;
-    if (!f) { snprintf(why, 160, "cannot open %s", archive); return -1; }
+    if (!f) { snprintf(why, 160, "cannot open %.100s", archive); return -1; }
     fseek(f, 0, SEEK_END); size = ftell(f); fseek(f, 0, SEEK_SET);
     if (size <= 0) { snprintf(why, 160, "empty archive"); fclose(f); return -1; }
     d = (unsigned char *)malloc((size_t)size);
     if (!d) { snprintf(why, 160, "out of memory"); fclose(f); return -1; }
     if (fread(d, 1, (size_t)size, f) != (size_t)size) {
-        snprintf(why, 160, "short read on %s", archive); goto out;
+        snprintf(why, 160, "short read on %.100s", archive); goto out;
     }
 
     /* Pass 1: every member is validated before a byte is written, as in zip.c. */
     for (off = 0; (off = parse_header(d, size, off, &e, why)) > 0; ) {
-        if (unsafe_name(e.name)) { snprintf(why, 160, "unsafe member path: %s", e.name); goto out; }
+        if (unsafe_name(e.name)) { snprintf(why, 160, "unsafe member path: %.100s", e.name); goto out; }
         if (e.is_dir) continue;
         if (only) { if (!strcmp(e.name, only) && max_file > 0 && e.usize > max_file) {
-                        snprintf(why, 160, "member over size limit: %s", e.name); goto out; }
+                        snprintf(why, 160, "member over size limit: %.100s", e.name); goto out; }
                     continue; }
         if (max_file > 0 && e.usize > max_file) {
-            snprintf(why, 160, "member over size limit: %s", e.name); goto out;
+            snprintf(why, 160, "member over size limit: %.100s", e.name); goto out;
         }
         total += e.usize;
         if (max_total > 0 && total > max_total) {
@@ -495,10 +495,10 @@ static int extract(const char *archive, const char *dest, const char *strip,
             continue;
         }
         if (write_member(d, &e, full, why) != 0) goto out;
-        if (cb && cb(rel, full, user) != 0) { snprintf(why, 160, "aborted at %s", rel); goto out; }
+        if (cb && cb(rel, full, user) != 0) { snprintf(why, 160, "aborted at %.100s", rel); goto out; }
     }
     if (off < 0) goto out;
-    if (only && !found) { snprintf(why, 160, "no member %s in the archive", only); goto out; }
+    if (only && !found) { snprintf(why, 160, "no member %.100s in the archive", only); goto out; }
     rc = 0;
 out:
     free(d);
