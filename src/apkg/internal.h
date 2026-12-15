@@ -188,13 +188,61 @@ apkg_status ak_resolve_metadata(apkg_ctx *, const apkg_snapshot *,
                                 ak_resolution *, apkg_error **);
 void ak_resolution_free(ak_resolution *);
 int ak_version_compare(const char *, const char *);
-/* Root-owned ordered source list (sources.c). */
-#define AK_SOURCES 16u
+/* Root-owned ordered source list (sources.c). A list holds at most
+ * AK_SOURCES entries and its canonical encoding at most AK_SOURCES_BYTES. */
+#define AK_SOURCES 256u
+#define AK_SOURCES_BYTES 65536u
+/* applications_only: never pool or select a system package (kind "system");
+ * the requested one refuses with APKG_POLICY. */
 apkg_status ak_plan_channels_install(apkg_ctx *, const apkg_snapshot *,
                                      const apkg_channel *const *, size_t,
-                                     size_t, const apkg_digest *, int,
+                                     size_t, const apkg_digest *, int, int,
                                      const apkg_observer *, apkg_plan **,
                                      apkg_error **);
+typedef struct {
+    char name[64], id[33], endpoint[AK_PATH];
+} ak_source;
+int ak_source_name_valid(const char *);
+int ak_source_endpoint_valid(const char *);
+int ak_source_id_valid(const char *);
+/* The list of a root state as rows, allocated for count + extra rows. */
+apkg_status ak_sources_rows(const char *state, ak_source **, size_t *count,
+                            size_t extra);
+apkg_status ak_source_open(apkg_ctx *, const ak_source *, uint64_t floor,
+                           const apkg_observer *, apkg_channel **,
+                           apkg_error **);
+/* Local Software Sources state beside the root (sources_local.c). */
+typedef struct {
+    char (*disabled)[64];
+    size_t ndisabled;
+    int system; /* a system source is selected */
+    char system_name[64], system_id[33], system_endpoint[AK_PATH],
+        system_package[128];
+} ak_sources_local;
+apkg_status ak_sources_local_read(const char *root, ak_sources_local *);
+apkg_status ak_sources_local_write(const char *root, const ak_sources_local *);
+void ak_sources_local_free(ak_sources_local *);
+int ak_source_disabled(const ak_sources_local *, const char *name);
+apkg_status ak_source_set_enabled(ak_sources_local *, const char *, int);
+/* A kept verified index: its facts as recorded at fetch time. */
+typedef struct {
+    int present;
+    long long fetched; /* seconds since 1970, -1 unknown */
+    uint64_t sequence;
+    char published[16], snapshot[65];
+} ak_source_kept_info;
+/* Keep the exact signed snapshot of an opened channel for row r. */
+apkg_status ak_source_keep(const char *root, const ak_source *,
+                           const apkg_channel *);
+/* Open the kept snapshot of row r under c, verified as any channel read is;
+ * APKG_NOT_FOUND when nothing usable is kept. */
+apkg_status ak_source_kept(apkg_ctx *, const ak_source *, apkg_channel **,
+                           ak_source_kept_info *);
+void ak_source_kept_facts(const char *root, const ak_source *,
+                          ak_source_kept_info *);
+void ak_source_forget(const char *root, const char *name);
+apkg_status ak_system_source(const char *root, char endpoint[AK_PATH],
+                             char id[33], char package[128]);
 int ak_sources_valid(const ak_json *, int);
 char *ak_sources_field(const char *sources_array); /* NULL on NOMEM */
 apkg_status ak_sources_delta(const char *before_state, const char *after_state,
@@ -291,6 +339,22 @@ apkg_status ak_channels_install_named(apkg_ctx *, const apkg_snapshot *,
                                       ak_confirm_fn, void *,
                                       const apkg_observer *, apkg_result **,
                                       apkg_error **);
+/* Add rows to the root's source list through one approved plan; each new
+ * source is verified first, then enabled[k] (NULL: all) and its index kept. */
+apkg_status ak_sources_add_rows(const char *root, const ak_source *add,
+                                const int *enabled, size_t n, ak_confirm_fn,
+                                void *, const apkg_observer *, apkg_result **,
+                                apkg_error **);
+/* The same for the root's source list: rows name each channel, kept_only
+ * marks sources read from their kept index, system packages are left out. */
+apkg_status ak_channels_install_listed(apkg_ctx *, const apkg_snapshot *,
+                                       apkg_channel *const *,
+                                       const ak_source *rows,
+                                       const unsigned char *kept_only,
+                                       size_t, const char *name,
+                                       int recommendations, ak_confirm_fn,
+                                       void *, const apkg_observer *,
+                                       apkg_result **, apkg_error **);
 struct apkg_ctx {
     char root[AK_PATH], anchor[AK_PATH];
     ak_identity binding;

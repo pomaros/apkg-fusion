@@ -304,7 +304,12 @@ apkg_status apkg_client_self_update(const char *root, const char *endpoint,
  * source, dependencies are pooled across the list, and an unreadable source,
  * two authors for one name or incomparable candidates refuse. A current
  * package yields an UNCHANGED result. list text: ORDER<TAB>NAME<TAB>ID<TAB>
- * ENDPOINT lines (apkg_client_text_free). */
+ * ENDPOINT lines (apkg_client_text_free), followed by the columns of
+ * apkg_client_source_list_format below. install reads enabled sources only;
+ * a source that cannot be read but has a kept verified index takes part with
+ * that index, and a choice that needs its archives refuses and names it. It
+ * never installs a system package (kind "system") from the list, nor one
+ * signed by another authority than the installed package's. */
 apkg_status apkg_client_source_add(const char *root, const char *name,
     const char *endpoint, const char *identity, apkg_confirm_fn, void *,
     const apkg_observer *, apkg_result **, apkg_error **);
@@ -316,6 +321,82 @@ apkg_status apkg_client_source_list(const char *root, char **text,
 apkg_status apkg_client_source_install(const char *root, const char *name,
     int recommendations, apkg_confirm_fn, void *, const apkg_observer *,
     apkg_result **, apkg_error **);
+/* Software Sources: local settings and verified indexes of the root's source
+ * list, kept beside the root in ROOT.apkg-sources (docs/fusion/channels.md,
+ * "Software Sources"). None of these calls grants a key or changes what the
+ * root's policy permits. Every `json` argument selects the output form: 0
+ * gives tab-separated text lines, 1 one JSON object. Text is owned by the
+ * caller and released with apkg_client_text_free.
+ *
+ * enable: keep a listed source but leave it out of refresh, search and
+ * install (enabled 0), or take it back in (1). Local and immediate; no plan.
+ *
+ * list_format: every listed source in order with its local state. Text:
+ * ORDER NAME CHANNEL-ID ENDPOINT STATE INDEX FETCHED PUBLISHED SEQUENCE,
+ * tab-separated; STATE is enabled or disabled, INDEX none or kept, FETCHED an
+ * UTC time (YYYY-MM-DDTHH:MM:SSZ) or -, PUBLISHED the snapshot's publisher
+ * day or -, SEQUENCE the kept snapshot's sequence or -. JSON:
+ * {"sources":[{"order","name","channel","endpoint","enabled","index",
+ * "fetched","age_seconds","published","sequence"}],"system":S} with S as
+ * system_source_get gives it, or null. Reads no network.
+ *
+ * refresh: fetch and verify the index of one source (name) or of every
+ * enabled source (name NULL) and keep each verified snapshot. A snapshot
+ * older than the kept one, or at its sequence with other content, is
+ * refused and the kept one stays; an unreachable source keeps its last
+ * verified index. One line or object per source: NAME RESULT FETCHED
+ * PUBLISHED SEQUENCE DETAIL, RESULT one of updated, unchanged, offline,
+ * refused or none (no usable index). *report is set whenever the root could
+ * be read; the status is APKG_OK when every refreshed source has a usable
+ * index, else the status of the first one without.
+ *
+ * search: one result list over the kept indexes of all enabled sources,
+ * matching `text` case-insensitively in package names and summaries (empty
+ * text: everything). One row per package name: the candidate install would
+ * choose (newest trusted build for the root's target, an equal version from
+ * the earlier source), its source, the other sources that offer the name,
+ * and a state: install, upgrade, current, older, other-authority, conflict,
+ * system or unavailable. Text: NAME VERSION SOURCE STATE ALSO SUMMARY, ALSO
+ * a comma-separated SOURCE=VERSION list or -. JSON: {"results":[{"name",
+ * "version","revision","source","authority","state","also":[{"source",
+ * "version"}],"summary"}],"sources":[as list_format]}. Reads no network.
+ *
+ * import: add the sources of a distribution file that the root does not list
+ * yet, in file order after the existing ones, through one source-list plan
+ * (confirmed as source_add is), then keep each new one's verified index. The
+ * file is {"sources":[{"name","endpoint","channel","enabled"}],"system":X}:
+ * "enabled" (true or false, default true) applies only to newly added
+ * sources, and the optional X ({"source"} or {"endpoint","channel"}, each
+ * with an optional "package") only when the root has no system source yet.
+ * Sources the root already lists identically are skipped; a listed name with
+ * another endpoint or channel refuses. With nothing to add the result is
+ * UNCHANGED and no plan is shown.
+ *
+ * system_source_set: the channel that supplies the system package for the
+ * defaults of system-stage and system-boot. `source` names a listed source
+ * (identity NULL; its endpoint and channel are copied, so later list changes
+ * do not move it) or is an endpoint, with `identity` its channel id. package
+ * NULL means aros-base. Application sources never supply a system package,
+ * and this selection grants nothing: system permission comes only from the
+ * root's policy. system_source_get: NAME ENDPOINT CHANNEL-ID PACKAGE (NAME -
+ * for a bare endpoint) or JSON {"name","endpoint","channel","package"};
+ * APKG_NOT_FOUND when none is selected. */
+apkg_status apkg_client_source_enable(const char *root, const char *name,
+                                      int enabled, apkg_error **);
+apkg_status apkg_client_source_list_format(const char *root, int json,
+                                           char **text, apkg_error **);
+apkg_status apkg_client_source_refresh(const char *root, const char *name,
+    int json, const apkg_observer *, char **report, apkg_error **);
+apkg_status apkg_client_source_search(const char *root, const char *text,
+    int json, char **result, apkg_error **);
+apkg_status apkg_client_source_import(const char *root, const char *file,
+    apkg_confirm_fn, void *, const apkg_observer *, apkg_result **,
+    apkg_error **);
+apkg_status apkg_client_system_source_set(const char *root,
+    const char *source, const char *identity, const char *package,
+    apkg_error **);
+apkg_status apkg_client_system_source_get(const char *root, int json,
+                                          char **text, apkg_error **);
 /* Hash current declared paths against the installed signed descriptor.
  * Success means the diagnostic report completed; changed/missing/unknown are
  * report facts, never an implicit repair. Signature invalidity, unsupported
