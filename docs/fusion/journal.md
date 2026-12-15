@@ -74,7 +74,7 @@ ready-before-publication, 1205 active publication before parent flush, 2 ready, 
 5 state published, 6 recovery start, 7 recovery completion before cleanup.
 [System package placement](system-packages.md#recovery) adds 201–209 after the
 decision and, for [objects in use](system-packages.md#objects-in-use), 1304–1307,
-210 and 211. The [in-use check](#a-live-tree-in-use) adds 1301, 1302 and 1303.
+210 to 212. The [in-use check](#a-live-tree-in-use) adds 1301, 1302 and 1303.
 The test build supports injected I/O failure or process termination at these
 points. Production builds have no environment-driven fault injection. Tests
 must cover recovery interrupted again, changed live files, offline recovery,
@@ -155,6 +155,11 @@ that was absent before is not, since nothing live is moved.
 |---|---|---|
 | First | After the stale-plan checks, before the private draft exists | UNCHANGED: no draft, no journal, no archive, nothing to recover |
 | Second | After `ready`, for each participant right before its tree is renamed | Goes through the journal: trees already moved are put back, the result is RESTORED and the attempt is archived like any restored one |
+
+A mutation that finds another operation holding the root (the lock of
+execution, recovery and pruning) refuses with `APKG_BUSY` and the root as the
+subject; so do the work drawer of `system-stage` and `system-boot` and a
+mirror directory held by another call.
 
 The drawer the running client was started from is held by that process for as
 long as it runs. Updating the package that carries the client is an ordinary

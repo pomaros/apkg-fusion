@@ -114,6 +114,15 @@ static void lock_drop(mutation_lock *l) {
     }
 #endif
 }
+/* Another operation holds the root: say which root, not only that. */
+static apkg_status lock_refusal(apkg_ctx *c, int l, apkg_error **e) {
+    if (l != 1)
+        return APKG_IO;
+    return ak_fail(e, APKG_BUSY,
+                   "another operation holds this root; let it finish, then "
+                   "repeat this one",
+                   c->root);
+}
 static int paths(apkg_ctx *c, char *txn, char *state) {
     char meta[AK_PATH];
     int n = snprintf(txn, AK_PATH, "%s.apkg-transaction", c->root);
@@ -805,7 +814,7 @@ apkg_status apkg_recover(apkg_ctx *c, const apkg_observer *o, apkg_result **out,
     r->view.cancellation_requested = ak_cancelled(o);
     l = lock_take(c, &lock);
     if (l) {
-        code = l == 1 ? APKG_BUSY : APKG_IO;
+        code = lock_refusal(c, l, e);
         result_set(r, code, APKG_UNCHANGED);
         return code;
     }
@@ -832,7 +841,7 @@ apkg_status apkg_store_prune(apkg_ctx *c, uint64_t *files, uint64_t *bytes,
         return APKG_STALE;
     l = lock_take(c, &lock);
     if (l)
-        return l == 1 ? APKG_BUSY : APKG_IO;
+        return lock_refusal(c, l, e);
     code = ak_store_prune(c, files, bytes);
     lock_drop(&lock);
     if (code)
@@ -940,7 +949,7 @@ apkg_status apkg_execute(apkg_ctx *c, const apkg_plan *p, apkg_approval *a,
     }
     l = lock_take(c, &lock);
     if (l) {
-        code = l == 1 ? APKG_BUSY : APKG_IO;
+        code = lock_refusal(c, l, e);
         result_set(r, code, APKG_UNCHANGED);
         return code;
     }

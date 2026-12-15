@@ -969,7 +969,7 @@ static apkg_status registry_read(mg *m) {
                       "the classic client holds, or left, its lock "
                       "(db/lock.owner); let it finish or run its doctor "
                       "command, then try again",
-                      "");
+                      path);
     if (ak_path(path, m->source, "db/transactions"))
         return refuse(m, APKG_LIMIT, "path too long", m->source);
     code = names_read(path, &names, &n);

@@ -353,7 +353,11 @@ static apkg_status run(const apkg_system_request *q, const char *endpoint,
     lock = pkg_fs_lock_dir(h.work);
 #endif
     if (!lock) {
-        code = busy ? APKG_BUSY : APKG_IO;
+        code = busy ? ak_fail(h.error, APKG_BUSY,
+                              "another stage or boot command holds this work "
+                              "drawer; let it finish, then repeat this one",
+                              h.work)
+                    : APKG_IO;
         goto done;
     }
     if (pkg_fs_path_is_link(h.mirror) != 0 || pkg_fs_path_is_link(h.store) != 0) {

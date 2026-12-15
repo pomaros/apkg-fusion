@@ -104,7 +104,12 @@ static int plain_rename(const char *from, const char *to)
 #ifdef __AROS__
     if (Rename((CONST_STRPTR)from, (CONST_STRPTR)to))
         return 0;
-    errno = IoErr() == ERROR_OBJECT_EXISTS ? EEXIST : EIO;
+    {
+        LONG why = IoErr();
+        errno = why == ERROR_OBJECT_EXISTS   ? EEXIST
+                : why == ERROR_OBJECT_IN_USE ? EBUSY
+                                             : EIO;
+    }
     return -1;
 #else
     return rename(from, to);
@@ -176,7 +181,7 @@ static int replace_file(const char *from, const char *to)
              * was; every other failure is a real refusal. */
             LONG why = IoErr();
             if (why != ERROR_ACTION_NOT_KNOWN && why != ERROR_NOT_IMPLEMENTED) {
-                errno = EIO;
+                errno = why == ERROR_OBJECT_IN_USE ? EBUSY : EIO;
                 return -1;
             }
         }

@@ -379,7 +379,11 @@ apkg_status apkg_client_channel_mirror(const apkg_client_mirror *m,
     int busy = 0;
     lock = pkg_fs_lock_root(mirror, &busy);
     if (!lock) {
-        code = busy ? APKG_BUSY : APKG_IO;
+        code = busy ? ak_fail(e, APKG_BUSY,
+                              "another mirror operation holds this directory; "
+                              "let it finish, then repeat this one",
+                              mirror)
+                    : APKG_IO;
         goto done;
     }
 #else

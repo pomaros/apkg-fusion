@@ -1532,12 +1532,17 @@ static apkg_status place(apply *a, const char *relative, const char *sha,
     if (!code && ak_fault(202))
         code = APKG_IO;
     has_aside = regular(aside, &st) == 1;
-    if (!code && pkg_fs_replace(a->temp, a->full)) {
-        /* The new file may already carry the name while the old bytes,
-         * still open somewhere, could not be deleted from their aside. */
-        int held = errno == EBUSY || ak_in_use_object(aside) == 1;
-        code = held && regular(a->temp, &st) == 0 ? held_after(a, relative)
-                                                   : APKG_IO;
+    /* 212 is the test build's stand-in for a replacement the handler
+     * refuses because the destination is in use. */
+    if (!code && ((ak_fault(212) && (errno = EBUSY)) ||
+                  pkg_fs_replace(a->temp, a->full))) {
+        /* Either the destination is held and nothing was replaced, or the
+         * new file already carries the name while the old bytes, still open
+         * somewhere, could not be deleted from their aside. Both are named;
+         * recovery finishes once the object is free. */
+        int held = errno == EBUSY || ak_in_use_object(aside) == 1 ||
+                   ak_in_use_object(a->full) == 1;
+        code = held ? held_after(a, relative) : APKG_IO;
     }
     if (code) {
         unlink(a->temp);

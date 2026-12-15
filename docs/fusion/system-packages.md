@@ -221,7 +221,9 @@ asked for: the `PROGDIR:` of a running program or an assign on `C/` does not
 block a file placed there.
 
 The check is a moment, not a hold. A holder that appears after it is met
-during placement: the step that cannot delete returns `APKG_BUSY`, the result
+during placement: the step that cannot replace or delete returns `APKG_BUSY`
+(a handler that refuses `ReplaceObject` or the first rename of the aside with
+`ERROR_OBJECT_IN_USE` included, in which case nothing was replaced), the result
 is NEEDS_RECOVERY with an error that names the path, and the root stays
 pending with the files placed so far in place. `apkg_recover` returns
 `APKG_RECOVERY_REQUIRED` with the same `APKG_BUSY` error for as long as the
@@ -253,8 +255,8 @@ A host has no such lock. Fault points of the test build stand for the answers:
 1304 and 1305 for a held object at the first and the second check, 1306 for a
 root that is the running system at execution and 1307 at recovery, 210 for an
 aside that cannot be deleted, 211 for a file of `delete` that cannot be
-deleted; `pkg_fs_test_hold` makes the aside replacement itself fail at its
-last step.
+deleted, 212 for a replacement refused because the destination is in use;
+`pkg_fs_test_hold` makes the aside replacement itself fail at its last step.
 
 Run on 2026-11-26 with a test build of the CLI that can arm a fault, a signed
 two-version package from a file channel and a second process holding a file
