@@ -16,12 +16,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* A source name is what users see in lists ("AROS Packages"): letters,
+ * digits, "._-" and single spaces between words; it starts and ends with a
+ * letter or digit. */
 static int name_valid(const char *n) {
     size_t len = strlen(n);
-    if (!len || len > 63 || !isalnum((unsigned char)n[0]))
+    if (!len || len > 63 || !isalnum((unsigned char)n[0]) ||
+        !isalnum((unsigned char)n[len - 1]))
         return 0;
     for (size_t i = 0; i < len; i++)
-        if (!isalnum((unsigned char)n[i]) && !strchr("._-", n[i]))
+        if (!isalnum((unsigned char)n[i]) && !strchr("._-", n[i]) &&
+            !(n[i] == ' ' && n[i + 1] != ' '))
             return 0;
     return 1;
 }
@@ -445,9 +450,23 @@ apkg_status apkg_client_source_add(const char *root, const char *name,
         *e = NULL;
     if (out)
         *out = NULL;
-    if (!root || !name || !endpoint || !identity || !confirm || !out ||
-        !name_valid(name) || !endpoint_valid(endpoint) || !id_valid(identity))
+    if (!root || !name || !endpoint || !identity || !confirm || !out)
         return APKG_INVALID;
+    if (!name_valid(name))
+        return ak_fail(e, APKG_INVALID,
+                       "a source name has letters, digits, \"._-\" and single "
+                       "spaces, starts and ends with a letter or digit, and "
+                       "has at most 63 characters",
+                       name);
+    if (!endpoint_valid(endpoint))
+        return ak_fail(e, APKG_INVALID,
+                       "a source address is a drawer or an https:// URL in "
+                       "printable ASCII",
+                       endpoint);
+    if (!id_valid(identity))
+        return ak_fail(e, APKG_INVALID,
+                       "a channel id has 32 lowercase hexadecimal digits",
+                       identity);
     strcpy(row.name, name);
     strcpy(row.id, identity);
     strcpy(row.endpoint, endpoint);

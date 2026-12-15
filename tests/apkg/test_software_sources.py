@@ -332,3 +332,15 @@ class Yes(unittest.TestCase):
             gone = cli('source-remove', s.root, 'main', '--yes')
             self.assertEqual(gone.returncode, 0, gone.stdout + gone.stderr)
             self.assertEqual(rows(cli('source-list', s.root)), [])
+
+    def test_a_name_may_hold_single_spaces_and_a_bad_one_is_explained(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = Sources(Path(d)); s.offer(s.main, 'client', '1.2', b'old')
+            add = cli('source-add', s.root, 'AROS Packages', s.main, CHANNEL, '--yes')
+            self.assertEqual(add.returncode, 0, add.stdout + add.stderr)
+            self.assertEqual([r[1] for r in rows(cli('source-list', s.root))], ['AROS Packages'])
+            self.assertEqual(cli('source-disable', s.root, 'AROS Packages').returncode, 0)
+            for bad in (' lead', 'trail ', 'two  spaces', 'x' * 64):
+                refused = cli('source-add', s.root, bad, s.extra, OTHER, '--yes')
+                self.assertNotEqual(refused.returncode, 0, bad)
+                self.assertIn('a source name has', refused.stderr, bad)
