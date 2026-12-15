@@ -74,7 +74,7 @@ ready-before-publication, 1205 active publication before parent flush, 2 ready, 
 5 state published, 6 recovery start, 7 recovery completion before cleanup.
 [System package placement](system-packages.md#recovery) adds 201–209 after the
 decision and, for [objects in use](system-packages.md#objects-in-use), 1304–1307,
-210 to 212. The [in-use check](#a-live-tree-in-use) adds 1301, 1302 and 1303.
+210 to 213. The [in-use check](#a-live-tree-in-use) adds 1301, 1302 and 1303.
 The test build supports injected I/O failure or process termination at these
 points. Production builds have no environment-driven fault injection. Tests
 must cover recovery interrupted again, changed live files, offline recovery,

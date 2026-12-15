@@ -102,7 +102,21 @@ version's own, unmodified:
 
 Anything unlisted or modified in the way is a CONFLICT that takeover does not
 lift, as is a link, a device, or a file or directory where the package never
-listed the other type.
+listed the other type. The error names the path in the way: a file or drawer
+a person added inside a directory that becomes a file, a listed file or
+`config: preserve` file inside it that was edited, or an edited file that must
+make way for a directory. Nothing is removed for the person; once they move it
+elsewhere the same request plans.
+
+The same holds after the approval. Before the first path of `clear` is
+removed, placement checks all of them again: each directory still holds only
+entries the list names and is not in use, each file still holds its old
+signed bytes, and a path already of the new type is done. Something added or
+edited meanwhile, typically while an interrupted transaction waited for
+recovery, stops the placement with `APKG_CONFLICT` and its path before
+anything of the list is removed; a held directory stops it with `APKG_BUSY`
+and its path. The root stays pending; recovery finishes once the path is
+moved elsewhere or released.
 
 **Install** treats every listed path as not owned before. **Upgrade** requires
 a newer version or revision from the same authority, as for bundles.
@@ -255,8 +269,9 @@ A host has no such lock. Fault points of the test build stand for the answers:
 1304 and 1305 for a held object at the first and the second check, 1306 for a
 root that is the running system at execution and 1307 at recovery, 210 for an
 aside that cannot be deleted, 211 for a file of `delete` that cannot be
-deleted, 212 for a replacement refused because the destination is in use;
-`pkg_fs_test_hold` makes the aside replacement itself fail at its last step.
+deleted, 212 for a replacement refused because the destination is in use, 213
+for a held directory of `clear`; `pkg_fs_test_hold` makes the aside
+replacement itself fail at its last step.
 
 Run on 2026-11-26 with a test build of the CLI that can arm a fault, a signed
 two-version package from a file channel and a second process holding a file
@@ -309,9 +324,10 @@ missing or altered it returns `APKG_RECOVERY_REQUIRED` and the root stays
 pending, with what was placed so far in place. The updater call
 ([clients](#clients)) then fetches the archive of that same build again,
 admits its objects under the digests the approved plan lists, and finishes the
-transaction. One case needs a person: a path of `clear` that was edited while
-the transaction was pending blocks the directory or file that must take its
-place, and recovery will not destroy it.
+transaction. One case needs a person: a path of `clear` that was edited, or a
+file added inside a directory of `clear`, while the transaction was pending
+blocks the directory or file that must take its place. Recovery removes
+nothing of the list, names the path and says to move it elsewhere.
 
 Fault checkpoints of the test build, beside those of the
 [journal](journal.md): 201 directories created, 202 temporary file written,

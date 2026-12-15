@@ -100,6 +100,127 @@ def clear():
     lib.pkg_fs_test_replace(0, 0)
 
 
+class TypeChange(unittest.TestCase):
+    """A file that becomes a directory and a directory that becomes a file."""
+
+    OLD = [folder('C'), payload('C/Tool', 't1'), folder('C/Dir'), payload('C/Dir/a', 'a1'),
+           payload('C/Dir/c.prefs', 'c1', True), folder('C/Dir/sub'), payload('C/Dir/sub/b', 'b1'), folder('S'), payload('S/Dir.prefs', 'p1', True)]
+    NEW = [folder('C'), folder('C/Tool'), payload('C/Tool/bin', 't2'), payload('C/Dir', 'file now'),
+           folder('S'), payload('S/Dir.prefs', 'p1', True)]
+    DONE = {'C': None, 'C/Dir': 'file now', 'C/Tool': None, 'C/Tool/bin': 't2', 'S': None, 'S/Dir.prefs': 'p1'}
+
+    def tearDown(self):
+        clear()
+
+    def started(self, d):
+        root, c = system_root(d)
+        apply(self, c, system(self.OLD))
+        return root, c
+
+    def test_the_plan_names_what_is_in_the_way_and_why(self):
+        cases = [
+            ('a user file inside', lambda r: (r / 'C/Dir/sub/mine').write_text('mine'), 'C/Dir/sub/mine',
+             'does not own'),
+            ('a user drawer inside', lambda r: (r / 'C/Dir/Mine').mkdir(), 'C/Dir/Mine', 'does not own'),
+            ('an edited file inside', lambda r: (r / 'C/Dir/a').write_text('edited'), 'C/Dir/a', 'modified'),
+            ('an edited configuration inside', lambda r: (r / 'C/Dir/c.prefs').write_text('mine'), 'C/Dir/c.prefs',
+             'modified'),
+            ('an edited file that becomes a drawer', lambda r: (r / 'C/Tool').write_text('edited'), 'C/Tool',
+             'something else'),
+        ]
+        for label, spoil, subject, reason in cases:
+            with self.subTest(label), tempfile.TemporaryDirectory() as d:
+                root, c = self.started(d)
+                spoil(root)
+                before = tree(root)
+                for takeover in (False, True):
+                    lib.apkg_plan_system_takeover(c, int(takeover))
+                    code, s = snapshot(c)
+                    code, pkg = package(c, system(self.NEW, version='2.0'), sign(system(self.NEW, version='2.0')))
+                    p, e = C.c_void_p(), C.c_void_p()
+                    code = lib.apkg_plan_upgrade(c, s, pkg, C.byref(p), C.byref(e))
+                    view = lib.apkg_error_get(e).contents
+                    self.assertEqual((code, raw(view.subject).decode()), (CONFLICT, subject))
+                    self.assertIn(reason, raw(view.message).decode())
+                    lib.apkg_error_free(e)
+                    lib.apkg_package_free(pkg)
+                    lib.apkg_snapshot_free(s)
+                lib.apkg_plan_system_takeover(c, 0)
+                self.assertEqual(tree(root), before)
+                lib.apkg_close(c)
+
+    def pending(self, d):
+        """An upgrade stopped right after its decision, nothing placed."""
+        root, c = self.started(d)
+        code, p, subject = plan(c, system(self.NEW, version='2.0'), 'upgrade')
+        self.assertEqual(code, 0, subject)
+        interrupted(self, c, p, lambda: lib.apkg_test_fault(4, 2))
+        lib.apkg_plan_free(p)
+        self.assertEqual(root_state(c), PENDING)
+        return root, c
+
+    def test_a_user_file_added_while_pending_is_never_lost(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, c = self.pending(d)
+            (root / 'C/Dir/sub/mine').write_text('mine')
+            before = tree(root)
+            code, outcome, error, message, subject = recover_error(c)
+            self.assertEqual((code, outcome, error, subject), (RECOVERY, NEEDS_RECOVERY, CONFLICT, 'C/Dir/sub/mine'))
+            self.assertIn('Move it elsewhere', message)
+            self.assertEqual(tree(root), before)                # nothing of the drawer was removed
+            self.assertEqual(root_state(c), PENDING)
+            (root / 'C/Dir/sub/mine').rename(root / 'mine')
+            self.assertEqual(recover_error(c)[:2], (0, COMMITTED))
+            self.assertEqual(tree(root), {**self.DONE, 'mine': 'mine'})
+            lib.apkg_close(c)
+
+    def test_a_file_edited_while_pending_is_never_lost(self):
+        for path in ('C/Tool', 'C/Dir/a', 'C/Dir/c.prefs'):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as d:
+                root, c = self.pending(d)
+                (root / path).write_text('edited')
+                before = tree(root)
+                code, outcome, error, message, subject = recover_error(c)
+                self.assertEqual((code, outcome, error, subject), (RECOVERY, NEEDS_RECOVERY, CONFLICT, path))
+                self.assertIn('Move it elsewhere', message)
+                self.assertEqual(tree(root), before)
+                (root / path).rename(root / 'kept')
+                self.assertEqual(recover_error(c)[:2], (0, COMMITTED))
+                self.assertEqual(tree(root), {**self.DONE, 'kept': 'edited'})
+                lib.apkg_close(c)
+
+    def test_a_held_drawer_that_becomes_a_file_is_named(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, c = self.pending(d)
+            lib.apkg_test_fault(213, 1)
+            code, outcome, error, message, subject = recover_error(c)
+            self.assertEqual((code, outcome, error, subject), (RECOVERY, NEEDS_RECOVERY, BUSY, 'C/Dir'))
+            self.assertIn('in use', message)
+            clear()
+            self.assertEqual(recover_error(c)[:2], (0, COMMITTED))
+            self.assertEqual(tree(root), self.DONE)
+            lib.apkg_close(c)
+
+    def test_interrupted_at_every_step_with_and_without_one_step_replacement(self):
+        for aside in (0, 1):
+            for point, skip in ((207, 0), (207, 1), (207, 3), (201, 0), (202, 0), (203, 0), (203, 1), (204, 0), (206, 0)):
+                with self.subTest(aside=aside, point=point, skip=skip), tempfile.TemporaryDirectory() as d:
+                    root, c = self.started(d)
+                    (root / 'C/Neighbour').write_text('not listed')
+                    code, p, subject = plan(c, system(self.NEW, version='2.0'), 'upgrade')
+                    self.assertEqual(code, 0, subject)
+                    interrupted(self, c, p, lambda: (lib.pkg_fs_test_replace(aside, 0),
+                                                     lib.apkg_test_fault_after(point, 2, skip)))
+                    lib.apkg_plan_free(p)
+                    self.assertEqual(root_state(c), PENDING)
+                    lib.pkg_fs_test_replace(aside, 0)
+                    self.assertEqual(recover_error(c)[:2], (0, COMMITTED))
+                    self.assertEqual(tree(root), {**self.DONE, 'C/Neighbour': 'not listed'})
+                    self.assertEqual(leftovers(root), [])
+                    clear()
+                    lib.apkg_close(c)
+
+
 class BusyNamesThePath(unittest.TestCase):
     """Every refusal for something in use says what is in use."""
 

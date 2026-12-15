@@ -1384,6 +1384,22 @@ static apkg_status held_after(apply *a, const char *relative) {
                          relative)
                : APKG_BUSY;
 }
+/* Something in the way of a path that changes type, met after the decision:
+ * it is left as it is, the transaction stays pending, and the person is told
+ * what to move. */
+static apkg_status in_the_way(apply *a, const char *relative,
+                              const char *why) {
+    if (a->error && !*a->error)
+        ak_fail(a->error, APKG_CONFLICT, why, relative);
+    return APKG_CONFLICT;
+}
+static const char *const added_inside =
+    "added after the update was approved, inside a drawer that the new "
+    "version replaces with a file; nothing of the drawer was removed. Move it "
+    "elsewhere, then run recovery";
+static const char *const changed_since =
+    "changed after the update was approved, and the new version needs its "
+    "place; it was left as it is. Move it elsewhere, then run recovery";
 /* The old bytes of a replaced file, left aside under their own name. */
 static apkg_status aside_drop(apply *a, const char *aside,
                               const char *relative) {
@@ -1589,8 +1605,9 @@ static apkg_status remove_file(apply *a, const ak_json *oj, const table *was,
         if (rmdir(a->full)) {
             if (!strict)
                 return APKG_OK;
-            return ak_in_use_object(a->full) == 1 ? held_after(a, relative)
-                                                  : APKG_CONFLICT;
+            return ak_in_use_object(a->full) == 1
+                       ? held_after(a, relative)
+                       : in_the_way(a, relative, added_inside);
         }
         return ak_parent(a->full, a->directory) || ak_sync_dir(a->directory)
                    ? APKG_IO
@@ -1606,7 +1623,7 @@ static apkg_status remove_file(apply *a, const ak_json *oj, const table *was,
     if (strcmp(actual, sha))
         /* No longer the old signed bytes: it is someone's file now. Where
          * a directory must take its place, that blocks the placement. */
-        return strict ? APKG_CONFLICT : APKG_OK;
+        return strict ? in_the_way(a, relative, changed_since) : APKG_OK;
     code = writable(a, a->full);
     if (code)
         return code;
@@ -1618,6 +1635,73 @@ static apkg_status remove_file(apply *a, const ak_json *oj, const table *was,
                        : APKG_IO;
     }
     return sync_change(a, a->full);
+}
+static int clear_listed(const strings *list, const char *path) {
+    for (size_t i = 0; i < list->count; i++)
+        if (!strcasecmp(list->paths[i], path))
+            return 1;
+    return 0;
+}
+/* Before anything of `clear` is removed, every path of it must still be what
+ * the old version left or already what the new version lists: a drawer that
+ * holds only listed entries and is not in use, a file with its old signed
+ * bytes. Anything else was added or changed after the approval, most likely
+ * while the transaction waited for recovery; it is not removed, and nothing
+ * else of the list is either. The plan refused the same before approval. */
+static apkg_status clear_ready(apply *a, const ak_json *oj, const table *was,
+                               const table *now, const strings *list) {
+    for (size_t i = 0; i < list->count; i++) {
+        const char *relative = list->paths[i];
+        const row *o = table_find_path(was, relative, a->scratch), *n;
+        struct stat st;
+        apkg_status code = APKG_OK;
+        if (!o || ak_path(a->full, a->c->root, relative))
+            return APKG_INVALID;
+        if (lstat(a->full, &st)) {
+            if (errno == ENOENT || errno == ENOTDIR)
+                continue;
+            return APKG_IO;
+        }
+        n = table_find_path(now, relative, a->scratch);
+        if (o->directory && S_ISDIR(st.st_mode)) {
+            DIR *d;
+            struct dirent *entry;
+            if (ak_fault(213) || ak_in_use_object(a->full) == 1)
+                return held_after(a, relative);
+            if (!(d = opendir(a->full)))
+                return APKG_IO;
+            errno = 0;
+            while (!code && (entry = readdir(d))) {
+                if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+                    continue;
+                if (ak_path(a->temp, relative, entry->d_name))
+                    code = APKG_LIMIT;
+                else if (!clear_listed(list, a->temp))
+                    code = in_the_way(a, a->temp, added_inside);
+                errno = 0;
+            }
+            if (!code && errno)
+                code = APKG_IO;
+            closedir(d);
+        } else if (!o->directory && S_ISREG(st.st_mode)) {
+            char sha[65], actual[65];
+            unsigned char head[64];
+            size_t head_size = 0;
+            uint64_t size;
+            if (ak_string(oj, ak_member(oj, o->token, "sha256"), sha,
+                          sizeof sha))
+                return APKG_INVALID;
+            code = ak_stream_hash(a->full, &size, actual, head, &head_size);
+            if (!code && strcmp(actual, sha))
+                code = in_the_way(a, relative, changed_since);
+        } else if (!(n && (n->directory ? S_ISDIR(st.st_mode)
+                                        : S_ISREG(st.st_mode))))
+            /* Neither the old nor the new type of the path. */
+            code = in_the_way(a, relative, changed_since);
+        if (code)
+            return code;
+    }
+    return APKG_OK;
 }
 /* Every step leaves the root one step closer and can run again: a file that
  * already holds the signed bytes is done, a dropped file that no longer
@@ -1709,6 +1793,8 @@ apkg_status ak_place_apply(apkg_ctx *c, const ak_json *plan,
                 /* A path that changes type goes first, children before
                  * their directory, and only as the old version left it. */
                 code = strings_load(&list, plan, (int)r, "clear");
+                if (!code)
+                    code = clear_ready(&a, oj, &was, &now, &list);
                 for (size_t i = list.count; !code && i > 0; i--) {
                     code = remove_file(&a, oj, &was, list.paths[i - 1], 1);
                     if (!code && ak_fault(207))
