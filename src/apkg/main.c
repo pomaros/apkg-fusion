@@ -186,6 +186,8 @@ static int apkg_main(int argc, char **argv) {
             argc -= 2;
             break;
         }
+    if (argc > 1 && !strcmp(argv[1], "root-renew"))
+        return (int)ak_root_renew_command(argc, argv);
     if (argc == 2 && !strcmp(argv[1], "--version")) {
         printf("apkg-fusion 0.1.0-alpha (common engine, contract %u)\n", APKG_CONTRACT_VERSION);
         return APKG_OK;
@@ -233,7 +235,8 @@ static int apkg_main(int argc, char **argv) {
             "source-disable ROOT NAME\nsource-refresh ROOT [NAME] [--json] | "
             "source-search ROOT TEXT [--json]\nsystem-source ROOT [--json] | "
             "system-source ROOT NAME|ENDPOINT CHANNEL-ID [--package NAME]\n"
-            "prune ROOT\n--takeover lets a system package replace "
+            "prune ROOT\nroot-renew ROOT [--if-copied] [--stage-work WORK] "
+            "[--yes | --confirm DIGEST]\n--takeover lets a system package replace "
             "unowned files in its way; the plan lists each one.\n--store DIR "
             "on any command keeps the root's objects and archives in DIR.\n");
         return argc == 2 && !strcmp(argv[1], "--help") ? APKG_OK : APKG_INVALID;

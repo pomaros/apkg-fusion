@@ -64,6 +64,54 @@ history only; retaining an old APKG journal during migration does not convert
 it into common rollback history. The historical CLI adapter's per-package
 rollback semantics remain a separate compatibility obligation.
 
+### Root identity renewal
+
+A distribution medium carries registered roots (`SYS:` and its applications
+root), so every installation copied from it starts with the medium's
+`root_id`. `apkg root-renew ROOT [--if-copied] [--stage-work WORK]
+[--yes | --confirm DIGEST]` gives the root a new random identity through an
+ordinary state-only plan (kind `APKG_PLAN_ROOT_RENEW`, API
+`apkg_plan_root_renew`). Installed records, trust policy, channel floors,
+retained observations, the source list and `package_generation` stay byte
+for byte; `generation` advances by one. A pending, legacy or invalid root is
+refused (a pending one with RECOVERY_REQUIRED); an absent root returns
+NOT_FOUND. Interruption before or after the decision is handled by the
+common recovery.
+
+After a successful renewal the command writes `ROOT.apkg-identity`, beside
+the root, with the new identity and the physical identity of the root
+drawer. It is not root state and nothing else reads it. With `--if-copied`
+the command does nothing (status 0, `renewed=no`) when that record names the
+current identity and the same physical root; otherwise it renews
+(`renewed=yes`). A first-boot script can therefore run
+`apkg root-renew ROOT --if-copied --yes` on every start: a root copied to a
+newly formatted volume differs in volume date and object keys and renews
+once, and every later start leaves it alone. A byte-for-byte image of an
+already renewed volume cannot be told apart; make such images before the
+first boot. When the renewal committed but its record could not be written,
+the command returns IO and a later `--if-copied` renews once more, which is
+harmless.
+
+Bindings to the identity:
+
+- Rollback binds retained history through `root_id`. The renewals kept in
+  the root's own history name the identities it carried before, so a
+  package transaction committed under an earlier identity of the same root
+  (for example on the distribution build) can still be rolled back. A
+  renewal itself is never rolled back. Without its history record the
+  earlier identity is foreign again.
+- The system staging work drawer names its root by identity
+  (`.apkg-stage-root`). `--stage-work WORK` moves it to the new identity
+  under the drawer's lock. It refuses with CONFLICT before any change when
+  the drawer serves another root or holds a staged `Pending` request, which
+  is bound to the old identity: start the system once to apply it, then
+  renew.
+- Plans, channel origins and approvals bind the identity of the moment;
+  plans prepared before a renewal are stale.
+- Kept source indexes (`ROOT.apkg-sources`), the object and archive stores
+  and an external store's owner record are bound to the root path, not its
+  identity, and need no change.
+
 A signed regular-file entry may include `"config":"preserve"`. Other values or
 unknown fields are refused. Configuration status cannot be inferred from a
 filename. New default bytes remain in the signed descriptor even when a local

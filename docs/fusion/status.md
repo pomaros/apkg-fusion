@@ -2118,6 +2118,22 @@ from the earlier source; a dependency from another source recording both
 floors; refusals for two authorities, an unknown name and an unreadable
 source; and removal that keeps installed packages and is never rolled back.
 
+## Root identity renewal
+
+[Renewal](operations.md#root-identity-renewal) gives a root copied from a
+distribution medium its own `root_id` through a state-only plan; the journal
+and state layouts are unchanged and only the plan kind is new. The
+[host suite](../../tests/apkg/test_root_renew.py) covers a copied root with an
+installed package and a source list: preview without change, renewal keeping
+every other state field, an unchanged second `--if-copied` run, renewal of a
+copy of the renewed root, an explicit repeat, digest confirmation, refusal of
+absent and pending roots, rollback of a pre-renewal transaction through the
+renewal record and refusal without it, refusal to roll back the renewal,
+crashes before and after the decision, and the staging work drawer following
+the root or refusing while a request waits. The AROS physical identity used
+by `--if-copied` (volume name, volume date, object key) still needs a target
+check on an installed system.
+
 ## Recorded legacy relations
 
 The import maps recorded legacy relations instead of refusing them; see the

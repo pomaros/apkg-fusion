@@ -365,12 +365,24 @@ apkg_status ak_plan_records_heads(apkg_ctx *c, const apkg_snapshot *s,
                                   const char *qualifications,
                                   const char *policy, const char *sources,
                                   apkg_plan **out, apkg_error **e) {
-    /* Channel acceptance and policy changes rewrite root state only. */
+    return ak_plan_state(c, s, entries, kind, focus, heads, qualifications,
+                         policy, sources, NULL, out, e);
+}
+apkg_status ak_plan_state(apkg_ctx *c, const apkg_snapshot *s,
+                          const char *entries, apkg_plan_kind kind,
+                          const char *focus, const char *heads,
+                          const char *qualifications, const char *policy,
+                          const char *sources, const char *root_id,
+                          apkg_plan **out, apkg_error **e) {
+    /* Channel acceptance, policy, source list and identity changes rewrite
+     * root state only. */
     int state_only = kind == APKG_PLAN_CHANNEL_ACCEPT ||
-                     kind == APKG_PLAN_POLICY || kind == APKG_PLAN_SOURCES;
+                     kind == APKG_PLAN_POLICY || kind == APKG_PLAN_SOURCES ||
+                     kind == APKG_PLAN_ROOT_RENEW;
     char *sources_field = NULL;
     if ((policy != NULL) != (kind == APKG_PLAN_POLICY) ||
-        (sources != NULL) != (kind == APKG_PLAN_SOURCES)) {
+        (sources != NULL) != (kind == APKG_PLAN_SOURCES) ||
+        (root_id != NULL) != (kind == APKG_PLAN_ROOT_RENEW)) {
         if (out)
             *out = NULL;
         return APKG_INVALID;
@@ -495,7 +507,10 @@ apkg_status ak_plan_records_heads(apkg_ctx *c, const apkg_snapshot *s,
     }
     state.max = changes.max = raw.max =
         c->object_max < c->memory_max / 32 ? c->object_max : c->memory_max / 32;
-    ak_tohex(s->view.root_id.bytes, 16, id);
+    if (root_id)
+        snprintf(id, sizeof id, "%s", root_id);
+    else
+        ak_tohex(s->view.root_id.bytes, 16, id);
     ak_buf_add(&state,
                "{\"body\":{\"channel_heads\":%s,\"generation\":\"%" PRIu64
                "\",\"installed\":%s,\"package_generation\":\"%" PRIu64
@@ -904,7 +919,10 @@ apkg_status apkg_plan_upgrade(apkg_ctx *c, const apkg_snapshot *s,
     return one(c, s, n, p, APKG_PLAN_UPGRADE, out, e);
 }
 /* Rollback consumes an immutable local archive, never a remote version hint. */
+/* The root_id of a retained transaction is one this root has carried:
+ * `lineage` holds them (see renew.c). */
 static apkg_status rollback_applicable(const apkg_snapshot *s,
+                                       const ak_lineage *lineage,
                                        const char *after, size_t size) {
     ak_json j = {0}, current = {0};
     int parsed = ak_json_parse(after, size, &j);
@@ -946,8 +964,14 @@ static apkg_status rollback_applicable(const apkg_snapshot *s,
         goto done;
     }
     int cb = ak_member(&current, 0, "body");
-    const char *fields[] = {"installed", "policy", "root_id", "target"};
-    for (size_t k = 0; k < 4; k++) {
+    {
+        char id[33];
+        if (ak_string(&j, ak_member(&j, b, "root_id"), id, sizeof id) ||
+            !ak_lineage_has(lineage, id))
+            goto done;
+    }
+    const char *fields[] = {"installed", "policy", "target"};
+    for (size_t k = 0; k < 3; k++) {
         int a = ak_member(&j, b, fields[k]),
             x = ak_member(&current, cb, fields[k]);
         size_t n = j.tokens[a].end - j.tokens[a].start;
@@ -973,6 +997,7 @@ apkg_status apkg_plan_rollback(apkg_ctx *c, const apkg_snapshot *s,
     apkg_digest h;
     apkg_status code = APKG_INVALID;
     char *entries = NULL;
+    ak_lineage lineage = {0};
     ak_buf changes = {0}, raw = {0};
     size_t i, index = 0;
     int b, arr;
@@ -1015,7 +1040,9 @@ apkg_status apkg_plan_rollback(apkg_ctx *c, const apkg_snapshot *s,
         code = errno == ENOMEM ? APKG_NOMEM : APKG_RECOVERY_REQUIRED;
         goto done;
     }
-    code = rollback_applicable(s, (char *)after, an);
+    code = ak_lineage_read(c, s, &lineage);
+    if (!code)
+        code = rollback_applicable(s, &lineage, (char *)after, an);
     if (code)
         goto done;
     ak_hash(intent, in, &h);
@@ -1035,7 +1062,8 @@ apkg_status apkg_plan_rollback(apkg_ctx *c, const apkg_snapshot *s,
     if (kind_token >= 0 && !ak_u64(&plan, kind_token, &historical_kind) &&
         (historical_kind == APKG_PLAN_CHANNEL_ACCEPT ||
          historical_kind == APKG_PLAN_POLICY ||
-         historical_kind == APKG_PLAN_SOURCES)) {
+         historical_kind == APKG_PLAN_SOURCES ||
+         historical_kind == APKG_PLAN_ROOT_RENEW)) {
         code = APKG_POLICY;
         goto done;
     }
@@ -1065,13 +1093,14 @@ apkg_status apkg_plan_rollback(apkg_ctx *c, const apkg_snapshot *s,
     {
         char id[33], target[32], *policy = NULL;
         int rb = ak_member(&root, 0, "body");
-        ak_tohex(s->view.root_id.bytes, 16, id);
         policy = ak_slice(&root, ak_member(&root, rb, "policy"));
         if (!policy) {
             code = APKG_NOMEM;
             goto done;
         }
-        int bad = !ak_equal(&root, ak_member(&root, rb, "root_id"), id) ||
+        int bad = ak_string(&root, ak_member(&root, rb, "root_id"), id,
+                            sizeof id) ||
+                  !ak_lineage_has(&lineage, id) ||
                   ak_string(&root, ak_member(&root, rb, "target"), target,
                             sizeof target) ||
                   strcmp(target, s->target) || strcmp(policy, s->policy);
@@ -1201,6 +1230,7 @@ done:
     free(old);
     free(after);
     free(entries);
+    ak_lineage_free(&lineage);
     free(changes.data);
     free(raw.data);
     ak_json_free(&plan);
@@ -1241,7 +1271,12 @@ apkg_status apkg_plan_rollback_last(apkg_ctx *c, const apkg_snapshot *s,
     size_t max = c->object_max < c->memory_max / 32 ? c->object_max : c->memory_max / 32;
     size_t seen = 0, candidates = 0, applicable = 0;
     int selected_matches = 0;
-    apkg_status code = APKG_OK;
+    ak_lineage lineage;
+    apkg_status code = ak_lineage_read(c, s, &lineage);
+    if (code) {
+        closedir(directory);
+        return code;
+    }
     for (;;) {
         errno = 0;
         struct dirent *entry = readdir(directory);
@@ -1261,7 +1296,8 @@ apkg_status apkg_plan_rollback_last(apkg_ctx *c, const apkg_snapshot *s,
             code = errno == ENOMEM ? APKG_NOMEM : errno == EFBIG ? APKG_LIMIT : APKG_RECOVERY_REQUIRED;
             goto candidate_done;
         }
-        code = rollback_applicable(s, (const char *)after, after_size);
+        code = rollback_applicable(s, &lineage, (const char *)after,
+                                   after_size);
         if (code == APKG_STALE) { code = APKG_OK; goto candidate_done; }
         if (code) goto candidate_done;
         if (ak_path(file, path, "plan") || ak_read(file, &intent, &intent_size, max) ||
@@ -1284,7 +1320,7 @@ apkg_status apkg_plan_rollback_last(apkg_ctx *c, const apkg_snapshot *s,
         int token = ak_member(&plan, body, "kind");
         uint64_t kind = APKG_PLAN_INSTALL;
         if (token >= 0) {
-            if (ak_u64(&plan, token, &kind) || kind > APKG_PLAN_SOURCES) {
+            if (ak_u64(&plan, token, &kind) || kind > APKG_PLAN_ROOT_RENEW) {
                 code = APKG_UNSUPPORTED; goto candidate_done;
             }
         } else if (ak_equal(&plan, ak_member(&plan, body, "action"), "initialize"))
@@ -1293,7 +1329,8 @@ apkg_status apkg_plan_rollback_last(apkg_ctx *c, const apkg_snapshot *s,
             code = APKG_UNSUPPORTED; goto candidate_done;
         }
         if (kind == APKG_PLAN_INITIALIZE || kind == APKG_PLAN_CHANNEL_ACCEPT ||
-            kind == APKG_PLAN_POLICY || kind == APKG_PLAN_SOURCES) goto candidate_done;
+            kind == APKG_PLAN_POLICY || kind == APKG_PLAN_SOURCES ||
+            kind == APKG_PLAN_ROOT_RENEW) goto candidate_done;
         if (++applicable > 1) { code = APKG_CONFLICT; goto candidate_done; }
         strcpy(selected, path);
         selected_matches = !*wanted;
@@ -1319,6 +1356,7 @@ candidate_done:
         if (code) break;
     }
     if (closedir(directory) && !code) code = APKG_IO;
+    ak_lineage_free(&lineage);
     if (!code && (!applicable || !selected_matches)) code = APKG_NOT_FOUND;
     if (!code) {
         apkg_text history = {selected, strlen(selected)};

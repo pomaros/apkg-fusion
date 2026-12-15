@@ -362,6 +362,8 @@ apkg_status ak_changes_format(const apkg_plan *p, char **out) {
                              ? "Change trust policy"
                          : p->view.kind == APKG_PLAN_SOURCES
                              ? "Change source list"
+                         : p->view.kind == APKG_PLAN_ROOT_RENEW
+                             ? "Renew root identity"
                              : "Resolve/install";
     ak_tohex(p->view.plan_digest.bytes, 32, digest);
     ak_buf_add(&b, "%s\nRoot folder: %s\nApproved plan: %s\n", action, p->root,
@@ -446,6 +448,31 @@ apkg_status ak_changes_format(const apkg_plan *p, char **out) {
             free(b.data);
             return delta;
         }
+        goto finish;
+    }
+    if (p->view.kind == APKG_PLAN_ROOT_RENEW) {
+        char was[33], next[33];
+        ak_json before = {0};
+        int parsed = ak_json_parse(p->before_state, strlen(p->before_state),
+                                   &before);
+        if (parsed) {
+            ak_json_free(&changes);
+            ak_json_free(&state);
+            free(b.data);
+            return parsed == -2 ? APKG_NOMEM : APKG_INVALID;
+        }
+        ak_string(&before, ak_member(&before, ak_member(&before, 0, "body"),
+                                     "root_id"),
+                  was, sizeof was);
+        ak_json_free(&before);
+        ak_string(&state, ak_member(&state, ak_member(&state, 0, "body"),
+                                    "root_id"),
+                  next, sizeof next);
+        ak_buf_add(&b,
+                   "Root identity: %s\nNew root identity: %s\nInstalled "
+                   "packages, trust policy, channel floors, retained "
+                   "observations and the source list are unchanged.\n",
+                   was, next);
         goto finish;
     }
     if (p->view.kind == APKG_PLAN_POLICY) {

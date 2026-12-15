@@ -474,6 +474,24 @@ apkg_status ak_plan_records_heads(apkg_ctx *, const apkg_snapshot *,
                                   const char *, apkg_plan_kind, const char *,
                                   const char *, const char *, const char *,
                                   const char *, apkg_plan **, apkg_error **);
+/* The identities a root has carried: its current root_id and each one a
+ * committed renewal in its own retained history replaced (renew.c). */
+typedef struct {
+    char (*ids)[33];
+    size_t count, capacity;
+    char (*edges)[2][33];
+    size_t edge_count, edge_capacity;
+} ak_lineage;
+apkg_status ak_lineage_read(apkg_ctx *, const apkg_snapshot *, ak_lineage *);
+int ak_lineage_has(const ak_lineage *, const char *);
+void ak_lineage_free(ak_lineage *);
+apkg_status ak_root_renew_command(int, char **);
+/* As above; root_id (32 lowercase hex digits) is given only for
+ * APKG_PLAN_ROOT_RENEW and replaces the root's identity. */
+apkg_status ak_plan_state(apkg_ctx *, const apkg_snapshot *, const char *,
+                          apkg_plan_kind, const char *, const char *,
+                          const char *, const char *, const char *,
+                          const char *, apkg_plan **, apkg_error **);
 apkg_status ak_policy_delta(const char *before_state, const char *after_state,
                             ak_buf *);
 apkg_status ak_plan_records(apkg_ctx *, const apkg_snapshot *, const char *,
