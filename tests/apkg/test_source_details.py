@@ -11,7 +11,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from support import lib, ROOT
-from test_sources import Sources, cli, confirmed
+import test_client as clients
+from test_sources import Sources, cli, confirmed, body
 
 NOT_FOUND = 5
 lib.apkg_client_source_details.argtypes = [C.c_char_p, C.c_char_p, C.POINTER(C.c_void_p), C.c_void_p]
@@ -101,6 +102,41 @@ class PlanText(unittest.TestCase):
             self.assertIn('changed=0', got['provider'])
             got = read_back(plan_of('remove', s.root, 'app'))
             self.assertIn('package app - 0 selected=0 changed=1 verified=0 create=0 replace=0 remove=5', got['app'])
+
+
+class UpdateAll(unittest.TestCase):
+    """PkgManager's Update all: every plan made and shown once, then each
+    name carried out; a name with no plan is reported and the others go on."""
+
+    def worker(self, s, names, choice):
+        result = subprocess.run([str(clients.WORKER), str(s.root), names, '57', str(choice)],
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def versions(self, s):
+        return {r['descriptor']['body']['name']: r['descriptor']['body']['version'] for r in body(s.root)['installed']}
+
+    def test_one_confirmation_for_every_update(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = Sources(Path(d))
+            s.offer(s.main, 'app', '1.0', b'app', depends=['provider >= 1.1'])
+            s.offer(s.extra, 'provider', '1.2', b'provider')
+            s.offer(s.main, 'tool', '1.0', b'tool')
+            s.add_both(self)
+            for name in ('app', 'tool'):
+                self.assertEqual(confirmed('source-install', s.root, name).returncode, 0)
+            s.offer(s.main, 'app', '2.0', b'app2', depends=['provider >= 1.3'])
+            s.offer(s.extra, 'provider', '1.3', b'provider13')
+            s.offer(s.main, 'tool', '1.1', b'tool11')
+            self.assertEqual(cli('source-refresh', s.root).returncode, 0)
+            before = (s.root / '.apkg/state').read_bytes()
+            self.assertIn('status 16 previews 1 n 3 done 0 failed 1 stopped 1', self.worker(s, 'app,tool,absent', 0))
+            self.assertEqual((s.root / '.apkg/state').read_bytes(), before)
+            out = self.worker(s, 'app,tool,absent', 1)
+            self.assertIn('status 5 previews 1 n 3 done 2 failed 1 stopped 0 first absent', out)
+            self.assertEqual(self.versions(s), {'app': '2.0', 'provider': '1.3', 'tool': '1.1'})
+            self.assertIn('status 0 previews 0 n 2 done 0 failed 0', self.worker(s, 'app,tool', 1))
 
 
 if __name__ == '__main__':

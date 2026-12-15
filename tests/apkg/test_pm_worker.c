@@ -351,6 +351,28 @@ int main(int argc, char **argv) {
         assert(allocations == 0);
         return 0;
     }
+    if (atoi(argv[3]) == 57) {
+        /* ROOT NAME,NAME,... 57 CHOICE: Update all, every plan made first and
+           shown once, then carried out name by name. */
+        static char names[1024];
+        size_t i;
+        assert(argc == 5 && strlen(argv[2]) + 2 < sizeof names);
+        strcpy(j.root, argv[1]);
+        for (i = 0; argv[2][i]; i++) names[i] = argv[2][i] == ',' ? '\n' : argv[2][i];
+        names[i++] = '\n'; names[i] = 0;
+        j.kind = job_for_common_rexx(RXC_UPGRADEALL);
+        assert(j.kind == JOB_COMMON_UPGRADE_ALL && job_uses_common_engine(j.kind));
+        j.common_names = names;
+        j.done = &final;
+        running = &j;
+        choice = atoi(argv[4]);
+        pm_common_install(&j, &error);
+        printf("status %d previews %d n %d done %d failed %d stopped %d first %s\n", final.common_status, previews,
+               final.all_n, final.all_done, final.all_failed, final.all_stopped, final.all_first);
+        FreeVec(final.common_record);
+        assert(allocations == 0);
+        return 0;
+    }
     if (atoi(argv[3]) == 41) {
         /* ROOT NAME 41: install by name from the root's source list. */
         assert(argc == 4 && strlen(argv[1]) < sizeof j.root &&

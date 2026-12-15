@@ -22,7 +22,9 @@ typedef enum { JOB_NONE, JOB_INSTALL, JOB_REMOVE, JOB_UPDATE,
                JOB_COMMON_SOURCE_ADD, JOB_COMMON_SOURCE_REMOVE,
                JOB_COMMON_SOURCE_LIST,
                /* PkgManager 0.9: every enabled Software Source at once */
-               JOB_COMMON_SOURCES_REFRESH, JOB_COMMON_UPGRADE_ALL } job_kind;
+               JOB_COMMON_SOURCES_REFRESH, JOB_COMMON_UPGRADE_ALL,
+               /* The catalogue's pictures and dates (pm_media.c): no engine */
+               JOB_PRESENT_FETCH, JOB_PRESENT_GALLERY } job_kind;
 #ifdef APKG_FUSION
 /* ARexx mutations still use the window's common-plan approval flow. */
 static inline job_kind job_for_common_rexx(rx_cmd command) {
@@ -103,7 +105,14 @@ typedef struct {
     /* JOB_COMMON_UPGRADE_ALL: the names the user confirmed, one per line;
        UI-owned until PM_DONE. Each plan of the list is approved as made. */
     const char     *common_names;
+    /* Update all: the name being planned or carried out, for the gauge;
+       written and read by the worker only. */
+    char            common_current[64];
+    int             common_at, common_pass;
 #endif
+    /* Work that is not the engine's (JOB_PRESENT_*): run by the worker in
+       place of the engine call, with the job as its argument. */
+    pkg_status    (*run)(void *job, pkg_err *);
     su_job         *su;         /* JOB_SU_*: the window's record of the update */
 } job;
 
@@ -142,6 +151,13 @@ typedef struct pm_msg_s {
        failure's name, and whether a cancel stopped the rest. */
     int            all_n, all_done, all_failed, all_stopped;
     char           all_first[256];
+    /* PM_COMMON_PROGRESS: the engine event's unit and subject, and under
+       Update all which name of how many, in which pass (1 planning, 2
+       carrying out). */
+    char           common_unit[16];
+    char           common_subject[128];
+    char           all_current[64];
+    int            all_at, all_pass;
 } pm_msg;
 
 /* Start the worker process for `j`. Returns 0 on success; the worker will

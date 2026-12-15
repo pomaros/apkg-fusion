@@ -4,6 +4,7 @@
 #ifdef APKG_FUSION
 #include "apkg_client.h"
 #include "job.h"
+#include "pm_plan.h"
 #include <proto/dos.h>
 #include <proto/exec.h>
 #include <stdio.h>
@@ -54,40 +55,151 @@ static apkg_event_action progress(void *user, const apkg_event *event) {
     m->common_total = event->total.value;
     m->common_total_known = event->total.state == APKG_KNOWN;
     m->can_cancel = event->cancellable;
+    snprintf(m->common_unit, sizeof m->common_unit, "%.*s", (int)event->unit.size,
+             event->unit.data ? event->unit.data : "");
+    snprintf(m->common_subject, sizeof m->common_subject, "%.*s", (int)event->subject.size,
+             event->subject.data ? event->subject.data : "");
+    snprintf(m->all_current, sizeof m->all_current, "%s", j->common_current);
+    m->all_at = j->common_at;
+    m->all_pass = j->common_pass;
     post(j, m);
     return j->cancel ? APKG_REQUEST_CANCEL : APKG_CONTINUE;
 }
-/* Upgrade all: the user confirmed the list; each package's plan is
- * approved as the engine makes it. */
-static int approve(void *user, const apkg_plan *plan, const char *text) {
-    job *j = user;
-    (void)plan; (void)text;
-    return !j->cancel;
+/* Update all, in two passes over the names, through the same call as
+ * `apkg source-install NAME`. First each name's plan is made as the engine
+ * makes it (its archives are fetched and checked then) and kept, not
+ * carried out; the plans go to the window together, as one text, and the
+ * user decides once. Then each name is installed, and its plan, made again
+ * against the root as it is by then, is approved only when every package
+ * it changes was shown with the same version. One that fails leaves the
+ * others. */
+typedef struct {
+    job *j;
+    char *text;
+    size_t len, cap;
+    int planned;
+} upall_text;
+static int upall_add(upall_text *t, const char *a, const char *b, const char *c) {
+    size_t need = strlen(a) + strlen(b) + strlen(c) + 1;
+    if (t->len + need > t->cap) {
+        size_t cap = (t->cap ? t->cap * 2 : 8192) + need;
+        char *more = AllocVec(cap, MEMF_PUBLIC);
+        if (!more) return -1;
+        if (t->text) { memcpy(more, t->text, t->len + 1); FreeVec(t->text); }
+        else more[0] = 0;
+        t->text = more; t->cap = cap;
+    }
+    snprintf(t->text + t->len, t->cap - t->len, "%s%s%s", a, b, c);
+    t->len += need - 1;
+    return 0;
 }
-/* The names of the list, one at a time, through the same call as
- * `apkg source-install NAME`. One that fails leaves the others. */
+static int keep_plan(void *user, const apkg_plan *plan, const char *text) {
+    upall_text *t = user;
+    (void)plan;
+    if (!upall_add(t, PM_PLAN_SECTION_OPEN, t->j->common_current, PM_PLAN_SECTION_CLOSE "\n") &&
+        !upall_add(t, text, strlen(text) && text[strlen(text) - 1] == '\n' ? "" : "\n", ""))
+        t->planned = 1;
+    return 0; /* kept, not carried out */
+}
+typedef struct { job *j; const pm_plan *shown; char changed[256]; } upall_check;
+static int approve_shown(void *user, const apkg_plan *plan, const char *text) {
+    upall_check *c = user;
+    pm_plan *now = AllocVec(sizeof *now, MEMF_ANY | MEMF_CLEAR);
+    const pm_plan_pkg *extra;
+    int ok;
+    (void)plan;
+    if (!now) return 0;
+    ok = pm_plan_parse(text, now) == 0;
+    extra = ok ? pm_plan_unshown(now, c->shown) : NULL;
+    if (extra) snprintf(c->changed, sizeof c->changed, "%s", extra->name);
+    else if (!ok) snprintf(c->changed, sizeof c->changed, "%s", c->j->common_current);
+    FreeVec(now);
+    return ok && !extra && !c->j->cancel;
+}
 static apkg_status upgrade_all(job *j, const apkg_observer *observer,
                                apkg_result **last, apkg_error **first) {
-    const char *p = j->common_names ? j->common_names : "";
-    apkg_status code = APKG_OK;
+    const char *names = j->common_names ? j->common_names : "", *p;
+    apkg_status code = APKG_OK, failure = APKG_OK;
     pm_msg *d = j->done;
-    for (const char *q = p; *q; q++) if (*q == '\n') d->all_n++;
-    while (*p) {
-        char name[256];
+    upall_text t = {0};
+    pm_plan *shown = NULL;
+    char *planned = NULL; /* one byte per name: 1 has a plan */
+    int at;
+    t.j = j;
+    for (p = names; *p; p++) if (*p == '\n') d->all_n++;
+    if (!(planned = AllocVec((size_t)d->all_n + 1, MEMF_ANY | MEMF_CLEAR)) ||
+        !(shown = AllocVec(sizeof *shown, MEMF_ANY | MEMF_CLEAR))) {
+        FreeVec(planned); FreeVec(shown);
+        return APKG_NOMEM;
+    }
+    j->common_pass = 1;
+    for (p = names, at = 0; *p && !j->cancel; at++) {
         size_t n = strcspn(p, "\n");
-        apkg_result *result = NULL;
-        apkg_error *detail = NULL;
-        apkg_status one;
+        if (n && n < sizeof j->common_current) {
+            apkg_result *result = NULL;
+            apkg_error *detail = NULL;
+            apkg_status one;
+            memcpy(j->common_current, p, n); j->common_current[n] = 0;
+            j->common_at = at + 1;
+            t.planned = 0;
+            one = apkg_client_source_install(j->root, j->common_current, 0, keep_plan, &t, observer, &result, &detail);
+            if (t.planned) planned[at] = 1;
+            else if (one != APKG_OK && !(one == APKG_CANCELLED && j->cancel)) {
+                /* Refused before a plan: said in the list, as the Shell says it. */
+                char line[600];
+                const apkg_error_view *v = detail ? apkg_error_get(detail) : NULL;
+                if (v && v->message.size)
+                    snprintf(line, sizeof line, "%.*s%s%.*s", (int)v->message.size, v->message.data,
+                             v->subject.size ? ": " : "", (int)v->subject.size, v->subject.data ? v->subject.data : "");
+                else snprintf(line, sizeof line, "refused (status %d)", (int)one);
+                if (upall_add(&t, PM_PLAN_SECTION_OPEN, j->common_current, PM_PLAN_REFUSED PM_PLAN_SECTION_CLOSE "\n") ||
+                    upall_add(&t, line, "\n", "")) code = APKG_NOMEM;
+                if (!d->all_failed++) {
+                    snprintf(d->all_first, sizeof d->all_first, "%s", j->common_current);
+                    failure = one; *first = detail; detail = NULL;
+                }
+            }
+            apkg_result_free(result);
+            apkg_error_free(detail);
+        }
+        p += n;
+        if (*p) p++;
+    }
+    j->common_current[0] = 0;
+    if (j->cancel) { d->all_stopped = 1; code = APKG_CANCELLED; }
+    if (!code && t.text) {
+        pm_plan_parse_all(t.text, shown, NULL);
+        /* The window's decision, on the plans together. */
+        if (!ask(j, NULL, t.text)) code = APKG_CANCELLED;
+    }
+    FreeVec(t.text);
+    j->common_pass = 2;
+    for (p = names, at = 0; !code && *p; at++) {
+        size_t n = strcspn(p, "\n");
         if (j->cancel) { d->all_stopped = 1; break; }
-        if (n && n < sizeof name) {
-            memcpy(name, p, n); name[n] = 0;
-            one = apkg_client_source_install(j->root, name, 0, approve, j, observer, &result, &detail);
+        if (n && n < sizeof j->common_current && planned[at]) {
+            apkg_result *result = NULL;
+            apkg_error *detail = NULL;
+            upall_check check = {0};
+            apkg_status one;
+            memcpy(j->common_current, p, n); j->common_current[n] = 0;
+            j->common_at = at + 1;
+            check.j = j; check.shown = shown;
+            one = apkg_client_source_install(j->root, j->common_current, 0, approve_shown, &check, observer, &result, &detail);
             if (one == APKG_OK) d->all_done++;
             else if (one == APKG_CANCELLED && j->cancel) { d->all_stopped = 1; apkg_error_free(detail); detail = NULL; }
             else {
+                if (one == APKG_CANCELLED && check.changed[0]) {
+                    /* Not the plan the user accepted: refused, not cancelled. */
+                    apkg_error_free(detail); detail = NULL;
+                    one = APKG_STALE;
+                    if (snprintf(d->note, sizeof d->note, "the plan of %.120s changed since it was shown; it was not carried out",
+                                 check.changed) >= (int)sizeof d->note)
+                        d->note[sizeof d->note - 1] = 0;
+                }
                 if (!d->all_failed++) {
-                    snprintf(d->all_first, sizeof d->all_first, "%s", name);
-                    code = one; *first = detail; detail = NULL;
+                    snprintf(d->all_first, sizeof d->all_first, "%s", j->common_current);
+                    failure = one; *first = detail; detail = NULL;
                 }
             }
             if (result && apkg_result_get(result)->outcome == APKG_NEEDS_RECOVERY) {
@@ -101,7 +213,13 @@ static apkg_status upgrade_all(job *j, const apkg_observer *observer,
         p += n;
         if (*p) p++;
     }
-    return code;
+    /* The first failure is the job's status; a list where some succeeded is
+       still reported as a whole by the counts. */
+    if (code == APKG_CANCELLED && !d->all_stopped) d->all_stopped = 1;
+    j->common_current[0] = 0;
+    FreeVec(shown);
+    FreeVec(planned);
+    return code ? code : failure;
 }
 pkg_status pm_common_install(job *j, pkg_err *error) {
     apkg_result *result = NULL;

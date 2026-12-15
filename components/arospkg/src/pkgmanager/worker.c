@@ -87,7 +87,9 @@ static void worker_main(void)
     memset(&e, 0, sizeof e);
     memset(&plan, 0, sizeof plan);
 #ifdef APKG_FUSION
-    if (job_uses_common_engine(j->kind)) {
+    if (j->run) {
+        st = j->run(j, &e);
+    } else if (job_uses_common_engine(j->kind)) {
         st = pm_common_install(j, &e);
     } else {
         st = e.status = PKG_E_IO;
