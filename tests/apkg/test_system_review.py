@@ -100,6 +100,138 @@ def clear():
     lib.pkg_fs_test_replace(0, 0)
 
 
+class ForeignCpu(unittest.TestCase):
+    """A system tree holds files for other processors by design. No encoding
+    of its content is asked for a CPU; the package itself still is."""
+
+    def tearDown(self):
+        clear()
+
+    def test_inline_content_for_other_cpus(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, c = system_root(d)
+            first = [folder('boot'), inline('boot/normal.mod', I386_ELF), folder('Devs'),
+                     inline('Devs/pc105_pl', HUNK), inline('Devs/arm.fw', AARCH64_ELF)]
+            apply(self, c, system(first))
+            self.assertEqual((root / 'boot/normal.mod').read_bytes(), I386_ELF)
+            self.assertEqual((root / 'Devs/pc105_pl').read_bytes(), HUNK)
+            # The installed state is read again, foreign content and all.
+            lib.apkg_close(c)
+            code, c = open_ctx(root, 1)
+            self.assertEqual(code, 0)
+            self.assertEqual(root_state(c), READY)
+            second = [folder('boot'), inline('boot/normal.mod', I386_ELF + b'2'), folder('Devs'),
+                      inline('Devs/pc105_pl', HUNK), inline('Devs/arm.fw', AARCH64_ELF + b'2')]
+            record = apply(self, c, system(second, version='2.0'), 'upgrade')
+            self.assertEqual(record['write'], ['Devs/arm.fw', 'boot/normal.mod'])
+            (root / 'Devs/pc105_pl').write_bytes(b'damaged')
+            code, p = op(c, 'repair', 'aros-system')
+            self.assertEqual(code, 0)
+            self.assertEqual(run_plan(c, p), (0, COMMITTED))
+            lib.apkg_plan_free(p)
+            self.assertEqual((root / 'Devs/pc105_pl').read_bytes(), HUNK)
+            self.assertIn('\nchanged 0\nedited 0\nmissing 0\n', verify(root)[1])
+            lib.apkg_close(c)
+
+    def test_stored_content_for_other_cpus_from_an_archive(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            root, c = system_root(d)
+            sources = {}
+            for name, data in (('normal.mod', I386_ELF), ('pc105_pl', HUNK), ('arm.fw', AARCH64_ELF)):
+                sources[name] = d / name
+                sources[name].write_bytes(data)
+            files = [folder('boot'), stored('boot/normal.mod', sources['normal.mod']), folder('Devs'),
+                     stored('Devs/pc105_pl', sources['pc105_pl']), stored('Devs/arm.fw', sources['arm.fw'])]
+            data = system(files)
+            objects = [('objects/' + f['blob'], sources[Path(f['path']).name]) for f in files if 'blob' in f]
+            install_archive(self, c, archive(d / 'system.pkg', data, objects))
+            self.assertEqual((root / 'boot/normal.mod').read_bytes(), I386_ELF)
+            self.assertEqual((root / 'Devs/arm.fw').read_bytes(), AARCH64_ELF)
+            (d / 'arm2').write_bytes(AARCH64_ELF + b'2')
+            files[-1] = stored('Devs/arm.fw', d / 'arm2')
+            files.sort(key=lambda f: f['path'])
+            data = system(files, version='2.0')
+            sources['arm.fw'] = d / 'arm2'
+            objects = [('objects/' + f['blob'], sources[Path(f['path']).name]) for f in files if 'blob' in f]
+            install_archive(self, c, archive(d / 'system2.pkg', data, objects), 'upgrade')
+            self.assertEqual((root / 'Devs/arm.fw').read_bytes(), AARCH64_ELF + b'2')
+            self.assertIn('\nchanged 0\nedited 0\nmissing 0\n', verify(root)[1])
+            lib.apkg_close(c)
+
+    def test_built_archive_through_the_cli_and_a_channel(self):
+        from test_file_channel import channel_key, publish
+        from test_channel import CHANNEL
+        from test_system_packages import grant
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            key = key_fixture(d / 'key')
+            channel_key(d / 'channel-key')
+            source = drawer(d, {'C/Copy': 'copy', 'S/Startup': 'startup'})
+            (source / 'boot').mkdir()
+            (source / 'boot/normal.mod').write_bytes(I386_ELF)
+            (source / 'Devs').mkdir()
+            (source / 'Devs/pc105_pl').write_bytes(HUNK)
+            out = d / 'system.pkg'
+            done = build(source, out, key)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            # The CLI, from the archive.
+            root = d / 'root'
+            root.mkdir()
+            seed = d / 'policy.json'
+            seed.write_bytes(grant(channel=True))
+            done = clients.cli('init', root, TARGET, seed, '--yes')
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            done, _ = confirmed(self, 'install', root, out)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual((root / 'boot/normal.mod').read_bytes(), I386_ELF)
+            report = clients.cli('verify', root, 'aros-system')
+            self.assertIn('\nchanged 0\nedited 0\nmissing 0\n', report.stdout)
+            # The unattended updater, from a signed channel.
+            done = publish(out, d / 'channel', d / 'channel-key')
+            self.assertEqual(done.returncode, 0, done.stderr)
+            other = d / 'other'
+            done = clients.cli('channel-update', other, d / 'channel', CHANNEL, 'aros-system', '--policy', seed,
+                               '--target', TARGET, '--yes')
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual((other / 'Devs/pc105_pl').read_bytes(), HUNK)
+
+    def test_a_package_for_another_cpu_or_abi_is_still_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, c = system_root(d)
+            apply(self, c, system(BASE))
+            for target in ('aarch64-aros-v11-native', 'i386-aros-v1-native', 'x86_64-aros-v1-native'):
+                with self.subTest(target=target):
+                    other = retarget(system(NEXT, version='2.0'), target)
+                    self.assertEqual(plan(c, other, 'upgrade')[0], TARGET_ERROR)
+                    self.assertEqual(plan(c, retarget(system(NEXT, name='aros-more'), target))[0], TARGET_ERROR)
+            self.assertEqual(root_state(c), READY)
+            lib.apkg_close(c)
+
+    def test_a_bundle_still_refuses_content_for_another_cpu(self):
+        # The same bytes a system package carries are refused in a bundle,
+        # inline and stored alike.
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            root, c = system_root(d)
+            for kind in ('application', 'tool', 'data'):
+                for content in (I386_ELF, AARCH64_ELF, HUNK):
+                    with self.subTest(kind=kind, content=content[:4]):
+                        obj = json.loads(descriptor(name='demo'))
+                        obj['body']['kind'] = kind
+                        obj['body']['files'] = [inline('program', content)]
+                        data = json.dumps(obj, sort_keys=True, separators=(',', ':')).encode()
+                        self.assertEqual(package(c, data, sign(data))[0], TARGET_ERROR)
+                        source = d / 'program'
+                        source.write_bytes(content)
+                        obj['body']['files'] = [stored('program', source)]
+                        data = json.dumps(obj, sort_keys=True, separators=(',', ':')).encode()
+                        pkg = archive(d / 'bundle.pkg', data, [('objects/' + obj['body']['files'][0]['blob'], source)])
+                        self.assertEqual(import_package(c, pkg)[0], TARGET_ERROR)
+            self.assertFalse((root / 'demo').exists())
+            lib.apkg_close(c)
+
+
 class TypeChange(unittest.TestCase):
     """A file that becomes a directory and a directory that becomes a file."""
 

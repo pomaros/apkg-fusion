@@ -513,8 +513,12 @@ relative to the drawer. See [authoring](authoring.md#system-packages).
 A system tree holds files for other processors by design: the i386 modules of
 GRUB on an x86_64 system, firmware loaders, keymaps and other data in the
 Amiga hunk format. The builder and the engine therefore ask no CPU of the
-files of a system package; a bundle's executables must still match the
-target.
+files of a system package, whatever carries them: inline `data` of a
+development descriptor, objects of an archive, of a channel or of a mirror.
+Everything else is still checked. A package whose own target names another
+CPU or ABI than the root's is refused with `APKG_TARGET`, system or not, and
+the content of an application, tool or data bundle must match the target,
+inline and stored alike.
 
 ## Not supported
 

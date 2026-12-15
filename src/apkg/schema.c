@@ -379,7 +379,11 @@ int ak_descriptor(const ak_json *j) {
             free(bytes);
             return 0;
         }
-        {
+        /* A system tree holds files for other processors by design (the
+         * i386 modules of a boot loader, firmware, keymaps in the Amiga hunk
+         * format): inline content is hashed and asked no CPU, as stored
+         * content is not (blob.c). The package's own target still is. */
+        if (!system) {
             const char *cpu = pkg_application_binary_arch(bytes, (size_t)v);
             char target[32];
             ak_string(j, ak_member(j, b, "target"), target, sizeof target);
