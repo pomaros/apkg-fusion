@@ -68,7 +68,14 @@ static int approve_all(void *user, const apkg_plan *plan, const char *text) {
     puts(text);
     return 1;
 }
+#ifdef APKG_UNPACK
+int ak_unpack_author_archive(const char *, const char *, char[160]);
+#endif
 static int apkg_main(int argc, char **argv) {
+#ifdef APKG_UNPACK
+    /* Channel archives may be rebuilt from authors' ZIP and LHA archives. */
+    apkg_client_unpacker(ak_unpack_author_archive);
+#endif
     const char *base = strrchr(argv[0], '/'); base = base ? base + 1 : argv[0];
     const char *dos = strrchr(base, ':'); if (dos) base = dos + 1;
     if (!strcmp(base, "apkg-legacy")) return ak_legacy_main(argc, argv);

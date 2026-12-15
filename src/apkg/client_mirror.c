@@ -469,6 +469,12 @@ apkg_status apkg_client_channel_mirror(const apkg_client_mirror *m,
             if (!code)
                 code = copy_archive(path, fd, best->archive_bytes, &progress);
         }
+        /* Or written again from the author's archive the channel names;
+         * checked below like a fetched one. */
+        if (code == APKG_NOT_FOUND)
+            code = ak_upstream_fetch(c, m->endpoint, ak_http_url(m->endpoint),
+                                     archives, sha, best->archive_bytes, fd,
+                                     &progress, m->observer, e);
         if (!code && fsync(fd))
             code = APKG_IO;
         if (close(fd) && !code)

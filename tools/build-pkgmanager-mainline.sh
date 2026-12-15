@@ -49,7 +49,8 @@ rm -f "$out/libpkgtls.a"; "$ar" rcs "$out/libpkgtls.a" "$out"/tls/*.o
 
 # shellcheck disable=SC2086
 "$cc" "$@" $warn -DMBEDTLS_CONFIG_FILE='"pkg_mbedtls_config.h"' -isystem third_party/mbedtls -isystem third_party/mbedtls/include \
-    src/apkg/main.c $sources src/pkg_tls_aros.c "$out/pkg_cabundle.c" "$out/libpkgtls.a" -L"$sdk/lib" -lpthread -o "$out/apkg" \
+    -DAPKG_UNPACK src/apkg/main.c $sources $(make -s print-apkg-unpack-sources) \
+    src/pkg_tls_aros.c "$out/pkg_cabundle.c" "$out/libpkgtls.a" "$sdk/lib/libz.static.a" -L"$sdk/lib" -lpthread -o "$out/apkg" \
     2> "$out/apkg.log" || { cat "$out/apkg.log" >&2; exit 1; }
 cat "$out/apkg.log" >&2
 
@@ -71,7 +72,7 @@ rm -f "$out/libmbedtls.a"; "$ar" rcs "$out/libmbedtls.a" "$out"/mbedtls/*.o
 # shellcheck disable=SC2086
 "$cc" "$@" $warn -Wl,--allow-multiple-definition -DAPKG_FUSION -DMBEDTLS_CONFIG_FILE='<mbedtls_config.h>' \
     -Icomponents/arospkg/src/tls -I"$mb/include" -DLINKTEXT_EMBEDDED -Icomponents/arospkg/third_party/zunekit \
-    components/arospkg/src/libpkg/*.c components/arospkg/src/pkgmanager/*.c components/arospkg/third_party/zunekit/*.c \
+    components/arospkg/src/libpkg/*.c components/arospkg/src/pkgmanager/*.c components/arospkg/third_party/zunekit/*.c src/apkg/unpack.c \
     components/arospkg/src/tls/mbedtls.c components/arospkg/src/tls/platform_aros.c components/arospkg/src/tls/entropy_getentropy.c \
     $sources src/pkg_tls_aros.c "$out/pkg_cabundle.c" "$out/libmbedtls.a" "$sdk/lib/libz.static.a" -L"$sdk/lib" -lpthread -o "$out/PkgManager" \
     2> "$out/PkgManager.log" || { cat "$out/PkgManager.log" >&2; exit 1; }

@@ -389,7 +389,7 @@ clean:
 	rm -rf build
 
 # Common context engine, separate from the provisional global-state backend.
-APKG_ENGINE = src/apkg/staging.c src/apkg/fetch.c src/apkg/client_mirror.c src/apkg/store.c src/apkg/system_place.c src/apkg/client_update.c src/apkg/inuse.c src/apkg/migrate.c src/apkg/unsigned.c src/apkg/news.c src/apkg/recent.c src/apkg/presentation.c src/apkg/legacy.c src/apkg/verify.c src/apkg/system.c src/apkg/sources.c src/apkg/sources_local.c src/apkg/policy.c src/apkg/self_update.c src/apkg/identity.c src/apkg/adopt.c src/apkg/qualification.c src/apkg/channel_attestation.c src/apkg/attestation.c src/apkg/source_config.c src/apkg/summary.c src/apkg/inspect.c src/apkg/client_channel.c src/apkg/channel_install.c src/apkg/heads.c src/apkg/origin.c src/apkg/transfer.c src/apkg/http.c src/apkg/channel.c src/apkg/author.c src/apkg/source.c src/apkg/attributes.c src/apkg/blob.c src/apkg/archive.c src/apkg/client_ops.c src/apkg/bundle.c src/apkg/relations.c src/apkg/version.c src/apkg/tree.c src/apkg/operations.c src/apkg/alloc.c src/apkg/json.c src/apkg/context.c src/apkg/schema.c src/apkg/signed.c src/apkg/plan.c src/apkg/events.c src/apkg/execute.c src/apkg/client.c
+APKG_ENGINE = src/apkg/staging.c src/apkg/fetch.c src/apkg/client_mirror.c src/apkg/store.c src/apkg/system_place.c src/apkg/client_update.c src/apkg/inuse.c src/apkg/migrate.c src/apkg/unsigned.c src/apkg/news.c src/apkg/recent.c src/apkg/presentation.c src/apkg/legacy.c src/apkg/verify.c src/apkg/system.c src/apkg/sources.c src/apkg/sources_local.c src/apkg/policy.c src/apkg/self_update.c src/apkg/identity.c src/apkg/adopt.c src/apkg/qualification.c src/apkg/channel_attestation.c src/apkg/attestation.c src/apkg/source_config.c src/apkg/summary.c src/apkg/inspect.c src/apkg/client_channel.c src/apkg/channel_install.c src/apkg/heads.c src/apkg/origin.c src/apkg/transfer.c src/apkg/upstream.c src/apkg/http.c src/apkg/channel.c src/apkg/author.c src/apkg/source.c src/apkg/attributes.c src/apkg/blob.c src/apkg/archive.c src/apkg/client_ops.c src/apkg/bundle.c src/apkg/relations.c src/apkg/version.c src/apkg/tree.c src/apkg/operations.c src/apkg/alloc.c src/apkg/json.c src/apkg/context.c src/apkg/schema.c src/apkg/signed.c src/apkg/plan.c src/apkg/events.c src/apkg/execute.c src/apkg/client.c
 APKG_SERVICES = src/pkg_ameta.c src/pkg_container.c src/pkg_sha256.c src/pkg_sha512.c src/pkg_ed25519.c src/pkg_target.c src/pkg_application.c src/pkg_fs_posix.c
 build/libapkg-test.dylib: $(APKG_ENGINE) $(APKG_SERVICES) include/apkg.h include/apkg_client.h include/pkg_ameta.h src/apkg/internal.h src/apkg/changes.inc
 	@mkdir -p build
@@ -438,9 +438,18 @@ build/test_pm_rexx: include/apkg.h $(PM_REXX_SOURCES) components/arospkg/src/pkg
 print-pm-rexx-sources:
 	@echo $(PM_REXX_SOURCES)
 
-build/apkg-core: src/apkg/main.c $(APKG_ENGINE) $(APKG_SERVICES) include/apkg.h include/apkg_client.h include/pkg_ameta.h src/apkg/internal.h src/apkg/changes.inc
+# The reader of authors' ZIP and LHA archives (src/apkg/unpack.c over
+# arospkg's own readers), for the programs that rebuild a channel archive
+# from them; it needs zlib, the engine does not.
+APKG_UNPACK = src/apkg/unpack.c src/apkg/unpack_posix.c components/arospkg/src/libpkg/arc.c components/arospkg/src/libpkg/zip.c components/arospkg/src/libpkg/lha.c
+APKG_UNPACK_FLAGS = -DAPKG_UNPACK
+.PHONY: print-apkg-unpack-sources
+print-apkg-unpack-sources:
+	@echo $(APKG_UNPACK)
+
+build/apkg-core: src/apkg/main.c $(APKG_ENGINE) $(APKG_SERVICES) $(APKG_UNPACK) include/apkg.h include/apkg_client.h include/pkg_ameta.h src/apkg/internal.h src/apkg/changes.inc
 	@mkdir -p build
-	$(CC) -std=c99 -Wall -Wextra -Werror -O2 -DPKG_FS_LOCAL_ONLY -Iinclude -Isrc/apkg src/apkg/main.c $(APKG_ENGINE) $(APKG_SERVICES) -o $@
+	$(CC) -std=c99 -Wall -Wextra -Werror -O2 -DPKG_FS_LOCAL_ONLY $(APKG_UNPACK_FLAGS) -Iinclude -Isrc/apkg src/apkg/main.c $(APKG_ENGINE) $(APKG_SERVICES) $(APKG_UNPACK) -lz -o $@
 
 build/test_pm_common: tests/apkg/test_pm_worker.c components/arospkg/src/pkgmanager/common_worker.c components/arospkg/src/pkgmanager/common_browser.c $(APKG_ENGINE) $(APKG_SERVICES) include/apkg.h include/apkg_client.h include/pkg_ameta.h components/arospkg/src/pkgmanager/job.h components/arospkg/src/pkgmanager/common_catalogue.h components/arospkg/src/pkgmanager/rexxcmd.h src/apkg/changes.inc src/apkg/internal.h
 	@mkdir -p build
@@ -474,9 +483,9 @@ build/test_preparation_memory: tests/apkg/test_preparation_memory.c $(APKG_ENGIN
 
 # Product platform targets always select the common engine. Inherited variants
 # retain explicit provisional names above; they are never a product fallback.
-build/apkg-macos: src/apkg/main.c $(APKG_ENGINE) $(APKG_SERVICES) include/apkg.h include/apkg_client.h src/apkg/internal.h src/apkg/changes.inc
+build/apkg-macos: src/apkg/main.c $(APKG_ENGINE) $(APKG_SERVICES) $(APKG_UNPACK) include/apkg.h include/apkg_client.h src/apkg/internal.h src/apkg/changes.inc
 	@mkdir -p build
-	cc $(CFLAGS) -DPKG_FS_LOCAL_ONLY -Iinclude -Isrc/apkg -arch arm64 -arch x86_64 src/apkg/main.c $(APKG_ENGINE) $(APKG_SERVICES) -o $@
+	cc $(CFLAGS) -DPKG_FS_LOCAL_ONLY $(APKG_UNPACK_FLAGS) -Iinclude -Isrc/apkg -arch arm64 -arch x86_64 src/apkg/main.c $(APKG_ENGINE) $(APKG_SERVICES) $(APKG_UNPACK) -lz -o $@
 
 build/apkg-linux-%: src/apkg/main.c $(APKG_ENGINE) $(APKG_SERVICES) include/apkg.h include/apkg_client.h src/apkg/internal.h src/apkg/changes.inc
 	@mkdir -p build
