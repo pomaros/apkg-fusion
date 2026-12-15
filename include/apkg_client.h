@@ -23,6 +23,15 @@ apkg_status apkg_client_fetch(const char *url, const char *output,
                               const char *expected_sha256, uint64_t maximum,
                               apkg_digest *digest, uint64_t *size,
                               apkg_error **);
+/* The reader of authors' ZIP and LHA archives: unpack `archive` below the
+ * existing drawer `directory`, every member at its path in the archive, and
+ * return 0, or nonzero with a one-line reason in `why`. A channel may name
+ * an author's archive instead of offering its PKG/1 archive; the engine
+ * rebuilds the signed archive from it only when a reader is set.
+ * Process-wide: set it once at start. NULL: none. */
+typedef int (*apkg_unpack_fn)(const char *archive, const char *directory,
+                              char why[160]);
+apkg_status apkg_client_unpacker(apkg_unpack_fn);
 typedef int (*apkg_confirm_fn)(void *, const apkg_plan *,
                                const char *presentation);
 /* The store directory (apkg_open_options.store) of every context the client

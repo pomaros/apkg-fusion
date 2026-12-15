@@ -522,6 +522,53 @@ URL. Observer phases distinguish checking from transfer. Selected packages
 retain the source facts described below. The default common client uses this
 transport; the inherited backend remains an explicit regression baseline.
 
+## Archives rebuilt from the author's archive
+
+A channel may leave its PKG/1 archives out and say instead where each one's
+content is: the archive an author already publishes, a ZIP or an LHA at its
+own address. When `archives/ARCHIVE-SHA256.pkg` is not there (HTTP 404, or no
+file in a directory channel), `apkg_channel_fetch`, the restore of missing
+objects and the system mirror read `upstream/ARCHIVE-SHA256/` of the same
+endpoint:
+
+```text
+CHANNEL/upstream/ARCHIVE-SHA256/upstream.json
+CHANNEL/upstream/ARCHIVE-SHA256/descriptor.json
+CHANNEL/upstream/ARCHIVE-SHA256/signature.json
+CHANNEL/upstream/ARCHIVE-SHA256/objects/OBJECT-SHA256   only objects no member holds
+```
+
+`upstream.json` is canonical JSON like every other object (sorted keys, no
+spaces, numbers as decimal strings):
+
+```json
+{"archive":{"sha256":"…","size":"…"},"format":"apkg-upstream-1",
+ "objects":[{"member":"MyApp/MyApp","sha256":"…","size":"…"},{"sha256":"…","size":"…"}],
+ "source":{"format":"zip","sha256":"…","size":"…","url":"https://…"}}
+```
+
+PKG/1 as `tools/apkg-build` writes it is one byte sequence for one content:
+the header, `descriptor.json`, `signature.json`, then every object once in
+digest order. The client downloads the author's archive into the archive
+cache under a transfer name (stall-bounded like `apkg fetch`, at most the size
+`upstream.json` gives: 1 GiB for a ZIP, 64 MiB for an LHA, whose reader holds
+it in memory), checks its size and SHA-256, unpacks it into a private drawer
+beside it, and writes the archive again: each object from its member or from
+`objects/`, each one checked against its digest on the way. The result then
+goes through exactly the checks of a downloaded archive: whole-file size and
+SHA-256 from the signed entry, then the import. Nothing in `upstream/` is
+trusted; a wrong part, a changed author's archive or a changed member gives
+another digest and is refused with the reason, and nothing is installed. The
+transfer file and the unpack drawer are removed whatever the outcome; a cached
+archive is used offline as before.
+
+Unpacking needs a reader, which the engine does not carry:
+`apkg_client_unpacker` sets it for the process. The `apkg` command (built
+with `APKG_UNPACK`) and PkgManager set arospkg's own ZIP and LHA readers
+(`src/apkg/unpack.c`, zlib), which refuse absolute paths, volume names and
+`..` before writing anything. Without a reader such an archive is refused as
+unsupported.
+
 ## Plain download
 
 `apkg fetch URL [OUTPUT|-] [--sha256 HEX] [--max-bytes N]` downloads one file,

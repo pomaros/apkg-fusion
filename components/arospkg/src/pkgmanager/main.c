@@ -1698,6 +1698,7 @@ static Object *help_button(const char *label, const char *help)
     return o;
 }
 
+int ak_unpack_author_archive(const char *, const char *, char[160]);
 static int real_main(int argc, char **argv)
 {
     ULONG sigs = 0, portsig, rxsig;
@@ -1706,6 +1707,10 @@ static int real_main(int argc, char **argv)
     const char *rexxlib = NULL;
     static char title[64];
     static const char *prefs_pages[] = { "Software Sources", "System Updates", NULL };
+
+    /* Channel archives may be rebuilt from authors' ZIP and LHA archives,
+     * with the readers this program installs apkg 0.8 packages with. */
+    apkg_client_unpacker(ak_unpack_author_archive);
 
     for (i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--log") && i + 1 < argc) {

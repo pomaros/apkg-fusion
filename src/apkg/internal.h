@@ -296,6 +296,14 @@ apkg_status ak_archive_restore(apkg_ctx *, const char *path,
 apkg_status ak_objects_restore(apkg_ctx *, const ak_json *, int descriptor,
                                const char *endpoint, const apkg_observer *,
                                apkg_error **);
+/* The archive `sha` of size `size` written to `output` from the author's
+ * archive the channel at `endpoint` names in upstream/<sha>/ (upstream.c).
+ * APKG_NOT_FOUND, with no error, when the channel names none. The caller
+ * checks the result against the signed entry. */
+apkg_status ak_upstream_fetch(apkg_ctx *, const char *endpoint, int remote,
+                              const char *directory, const char *sha,
+                              uint64_t size, int output, ak_import_progress *,
+                              const apkg_observer *, apkg_error **);
 apkg_status ak_pending_restore(apkg_ctx *, const char *endpoint,
                                const apkg_observer *, apkg_error **);
 apkg_status ak_place_ready(apkg_ctx *, const ak_json *plan, apkg_error **);

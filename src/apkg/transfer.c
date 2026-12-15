@@ -240,6 +240,21 @@ apkg_status apkg_channel_fetch(apkg_ctx *ctx, const apkg_channel *channel,
                     file_bytes(source, fd, row->archive_bytes,
                                row->archive_digest.bytes, &progress, observer);
         }
+        /* A channel that leaves its archives out may say where the author's
+         * own archive is; the archive is then written again from it here,
+         * and checked below as a downloaded one is. */
+        if (code == APKG_NOT_FOUND) {
+            struct stat st;
+            if (!fstat(fd, &st) && st.st_size == 0)
+                code = ak_upstream_fetch(ctx, endpoint, remote, directory, sha,
+                                         row->archive_bytes, fd, &progress,
+                                         observer, error);
+            if (code == APKG_NOT_FOUND && error && !*error)
+                ak_fail(error, code,
+                        "the channel offers neither this archive nor the "
+                        "author's archive it is built from",
+                        sha);
+        }
         if (code)
             goto done;
         if (ak_fault(1101) || fsync(fd)) {
@@ -500,10 +515,14 @@ apkg_status ak_objects_restore(apkg_ctx *ctx, const ak_json *j, int descriptor,
         if (!code) {
             char leaf[128];
             snprintf(leaf, sizeof leaf, "archives/%s.pkg", sha);
-            if (!ak_http_url(endpoint)) {
+            int local = !ak_http_url(endpoint), present = 0;
+            if (local) {
                 if (ak_path(archive, endpoint, leaf))
                     code = APKG_LIMIT;
-            } else {
+                else if ((present = ak_exists(archive)) < 0)
+                    code = APKG_IO;
+            }
+            if (!code && !present) {
                 /* Fetched into the archive cache under a transfer name and
                  * removed again: only its objects are wanted. */
                 unsigned char random[16];
@@ -527,13 +546,20 @@ apkg_status ak_objects_restore(apkg_ctx *ctx, const ak_json *j, int descriptor,
                     if (ak_path(temp, directory, name))
                         code = APKG_LIMIT;
                 }
-                if (!code)
+                if (!code && !local)
                     code = ak_http_path(endpoint, leaf, url);
                 if (!code &&
                     (fd = open(temp, O_CREAT | O_EXCL | O_WRONLY, 0600)) < 0)
                     code = APKG_IO;
                 if (!code)
-                    code = ak_http_get(url, size, fd, NULL, NULL, &progress);
+                    code = local ? APKG_NOT_FOUND
+                                 : ak_http_get(url, size, fd, NULL, NULL,
+                                               &progress);
+                /* Or written again from the author's archive. */
+                if (code == APKG_NOT_FOUND)
+                    code = ak_upstream_fetch(ctx, endpoint, !local, directory,
+                                             sha, size, fd, &progress,
+                                             observer, e);
                 if (fd >= 0 && (fsync(fd) | close(fd)) && !code)
                     code = APKG_IO;
                 strcpy(archive, temp);
