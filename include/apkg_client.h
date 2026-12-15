@@ -145,6 +145,32 @@ typedef struct {
 apkg_status apkg_client_channel_mirror(const apkg_client_mirror *,
                                        apkg_client_mirror_result *,
                                        apkg_error **);
+/* Distribution handoff for one signed system package. Both calls take the
+ * same existing, dedicated work directory outside the managed root. Stage
+ * fetches online. Boot is an unattended local operation for an independent
+ * rescue environment, with the exact policy supplied by that environment.
+ * Only APKG_OK from boot permits automatic startup. */
+typedef struct {
+    uint32_t contract_version;
+    size_t struct_size;
+    const char *root, *work, *identity, *name;
+    const apkg_observer *observer;
+} apkg_system_request;
+typedef enum {
+    APKG_SYSTEM_UNAVAILABLE, /* no reliable boot decision */
+    APKG_SYSTEM_REFUSED,     /* refusal with a ready root */
+    APKG_SYSTEM_PENDING,     /* root requires recovery */
+    APKG_SYSTEM_STAGED,
+    APKG_SYSTEM_CURRENT,
+    APKG_SYSTEM_IDLE,
+    APKG_SYSTEM_APPLIED,
+    APKG_SYSTEM_RECOVERED
+} apkg_system_outcome;
+apkg_status apkg_client_system_stage(const apkg_system_request *, const char *endpoint,
+                                      apkg_system_outcome *, apkg_error **);
+apkg_status apkg_client_system_boot(const apkg_system_request *, apkg_bytes policy,
+                                     apkg_system_outcome *, apkg_error **);
+
 /* Endpoint-bound discovery and exact selection shared by CLI/PkgManager.
  * selection is CHANNEL-ID/SNAPSHOT-SHA256/DESCRIPTOR-SHA256, with lowercase hex identities.
  * Apply prepares selected archives, then approves one immutable package/floor

@@ -27,13 +27,16 @@ static int json_preview(void *user, const apkg_plan *plan,
     putchar('\n');
     return 0;
 }
-static void report(apkg_status code, apkg_result *result, apkg_error *error) {
+static void report_error(apkg_error *error) {
     if (error) {
         const apkg_error_view *e = apkg_error_get(error);
         fprintf(stderr, "%.*s: %.*s\n", (int)e->message.size,
                 e->message.data ? e->message.data : "", (int)e->subject.size,
                 e->subject.data ? e->subject.data : "");
     }
+}
+static void report(apkg_status code, apkg_result *result, apkg_error *error) {
+    report_error(error);
     printf("status=%d outcome=%d\n", (int)code,
            result ? (int)apkg_result_get(result)->outcome : APKG_UNCHANGED);
     if (result && apkg_result_get(result)->record.size)
@@ -107,6 +110,36 @@ static int apkg_main(int argc, char **argv) {
     char *text = NULL;
     const char *confirmation = NULL;
     int initialize_yes = 0;
+    if (argc > 1 && (!strcmp(argv[1], "system-stage") ||
+                     !strcmp(argv[1], "system-boot"))) {
+        static const char *const states[] = {
+            "unavailable", "refused", "pending", "staged",
+            "current", "idle", "applied", "recovered"};
+        int stage = !strcmp(argv[1], "system-stage");
+        apkg_system_outcome outcome = APKG_SYSTEM_UNAVAILABLE;
+        if ((stage && argc != 7) ||
+            (!stage && (argc != 9 || strcmp(argv[6], "--policy") ||
+                        strcmp(argv[8], "--yes")))) {
+            fputs("Usage: apkg system-stage ROOT WORK CHANNEL-ID NAME ENDPOINT\n"
+                  "       apkg system-boot ROOT WORK CHANNEL-ID NAME --policy FILE --yes\n",
+                  stderr);
+            return APKG_INVALID;
+        }
+        apkg_system_request q = {APKG_CONTRACT_VERSION, sizeof q, argv[2],
+                                  argv[3], argv[4], argv[5], NULL};
+        if (stage)
+            code = apkg_client_system_stage(&q, argv[6], &outcome, &e);
+        else if (ak_read(argv[7], &policy, &size, AK_MAX))
+            code = ak_fail(&e, APKG_IO, "cannot read boot policy", argv[7]);
+        else
+            code = apkg_client_system_boot(&q, (apkg_bytes){policy, size},
+                                           &outcome, &e);
+        report_error(e);
+        printf("system=%s\nstatus=%d\n", states[outcome], (int)code);
+        free(policy);
+        apkg_error_free(e);
+        return (int)code;
+    }
     /* --store DIR, anywhere on the line: where this root keeps its verified
      * objects and fetched archives instead of beside the root. */
     for (int i = 1; i + 1 < argc; i++)
@@ -153,7 +186,9 @@ static int apkg_main(int argc, char **argv) {
             "[--takeover] [--confirm DIGEST]\nchannel-update ROOT ENDPOINT "
             "CHANNEL-ID NAME --policy FILE [--target TARGET] [--takeover] [--repair] "
             "[--yes | --confirm DIGEST]\nchannel-mirror ROOT ENDPOINT CHANNEL-ID "
-            "NAME DIRECTORY\nchannel-accept ROOT ENDPOINT "
+            "NAME DIRECTORY\nsystem-stage ROOT WORK CHANNEL-ID NAME ENDPOINT\n"
+            "system-boot ROOT WORK CHANNEL-ID NAME --policy FILE --yes\n"
+            "channel-accept ROOT ENDPOINT "
             "CHANNEL-ID [--confirm DIGEST]\nself-update ROOT ENDPOINT "
             "CHANNEL-ID EXECUTABLE [--check] [--confirm DIGEST]\npolicy ROOT "
             "POLICY-FILE [--confirm DIGEST]\nsource-add ROOT NAME ENDPOINT "

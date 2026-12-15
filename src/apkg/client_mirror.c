@@ -202,6 +202,71 @@ static void sweep(const char *dir, const char *keep, int snapshots) {
     free(names);
     ak_sync_dir(dir);
 }
+/* Boot repeats the mirror selection against the signed local snapshot.
+ * A request on removable storage must never select an arbitrary entry. */
+apkg_status ak_mirror_candidate(const apkg_channel *channel, const char *name,
+                                uint64_t *index, apkg_error **e) {
+    const apkg_channel_view *view = apkg_channel_get(channel);
+    const apkg_channel_entry_view *best = NULL;
+    uint64_t best_index = 0;
+    apkg_status code;
+    for (uint64_t i = 0; i < view->entry_count; i++) {
+        const apkg_channel_entry_view *row;
+        char x[256], y[256];
+        int order;
+        code = apkg_channel_entry_at(channel, i, &row, e);
+        if (code)
+            return code;
+        if (row->name.size != strlen(name) ||
+            memcmp(row->name.data, name, row->name.size) ||
+            row->author_trust != APKG_TRUST_ACCEPTED || !row->target_matches)
+            continue;
+        if (!best) {
+            best = row;
+            best_index = i;
+            continue;
+        }
+        if (best->authority.size != row->authority.size ||
+            memcmp(best->authority.data, row->authority.data,
+                   row->authority.size)) {
+            code = ak_fail(e, APKG_CONFLICT,
+                           "the channel offers this name from two authors",
+                           name);
+            return code;
+        }
+        if (row->version.size >= sizeof x || best->version.size >= sizeof y)
+            return APKG_LIMIT;
+        memcpy(x, row->version.data, row->version.size);
+        x[row->version.size] = 0;
+        memcpy(y, best->version.data, best->version.size);
+        y[best->version.size] = 0;
+        order = ak_version_compare(x, y);
+        if (order == 0)
+            order = row->revision > best->revision   ? 1
+                    : row->revision < best->revision ? -1
+                                                     : 0;
+        if (order == 2 || order == 0) {
+            code = ak_fail(e, APKG_CONFLICT,
+                           "the channel's builds of this name have no defined "
+                           "order",
+                           name);
+            return code;
+        }
+        if (order == 1) {
+            best = row;
+            best_index = i;
+        }
+    }
+    if (!best) {
+        code = ak_fail(e, APKG_NOT_FOUND,
+                       "the channel offers no trusted build of this name for "
+                       "the root's target",
+                       name);
+        return code;
+    }
+    *index = best_index;
+    return APKG_OK;
+}
 apkg_status apkg_client_channel_mirror(const apkg_client_mirror *m,
                                        apkg_client_mirror_result *result,
                                        apkg_error **e) {
@@ -265,62 +330,11 @@ apkg_status apkg_client_channel_mirror(const apkg_client_mirror *m,
     if (code)
         goto done;
     view = apkg_channel_get(channel);
-    for (uint64_t i = 0; i < view->entry_count; i++) {
-        const apkg_channel_entry_view *row;
-        char x[256], y[256];
-        int order;
-        code = apkg_channel_entry_at(channel, i, &row, e);
-        if (code)
-            goto done;
-        if (row->name.size != strlen(m->name) ||
-            memcmp(row->name.data, m->name, row->name.size) ||
-            row->author_trust != APKG_TRUST_ACCEPTED || !row->target_matches)
-            continue;
-        if (!best) {
-            best = row;
-            best_index = i;
-            continue;
-        }
-        if (best->authority.size != row->authority.size ||
-            memcmp(best->authority.data, row->authority.data,
-                   row->authority.size)) {
-            code = ak_fail(e, APKG_CONFLICT,
-                           "the channel offers this name from two authors",
-                           m->name);
-            goto done;
-        }
-        if (row->version.size >= sizeof x || best->version.size >= sizeof y) {
-            code = APKG_LIMIT;
-            goto done;
-        }
-        memcpy(x, row->version.data, row->version.size);
-        x[row->version.size] = 0;
-        memcpy(y, best->version.data, best->version.size);
-        y[best->version.size] = 0;
-        order = ak_version_compare(x, y);
-        if (order == 0)
-            order = row->revision > best->revision   ? 1
-                    : row->revision < best->revision ? -1
-                                                     : 0;
-        if (order == 2 || order == 0) {
-            code = ak_fail(e, APKG_CONFLICT,
-                           "the channel's builds of this name have no defined "
-                           "order",
-                           m->name);
-            goto done;
-        }
-        if (order == 1) {
-            best = row;
-            best_index = i;
-        }
-    }
-    if (!best) {
-        code = ak_fail(e, APKG_NOT_FOUND,
-                       "the channel offers no trusted build of this name for "
-                       "the root's target",
-                       m->name);
+    code = ak_mirror_candidate(channel, m->name, &best_index, e);
+    if (!code)
+        code = apkg_channel_entry_at(channel, best_index, &best, e);
+    if (code)
         goto done;
-    }
     if (best->version.size >= sizeof result->version) {
         code = APKG_LIMIT;
         goto done;

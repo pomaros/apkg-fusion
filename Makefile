@@ -389,11 +389,16 @@ clean:
 	rm -rf build
 
 # Common context engine, separate from the provisional global-state backend.
-APKG_ENGINE = src/apkg/fetch.c src/apkg/client_mirror.c src/apkg/store.c src/apkg/system_place.c src/apkg/client_update.c src/apkg/inuse.c src/apkg/migrate.c src/apkg/unsigned.c src/apkg/news.c src/apkg/recent.c src/apkg/presentation.c src/apkg/legacy.c src/apkg/verify.c src/apkg/system.c src/apkg/sources.c src/apkg/policy.c src/apkg/self_update.c src/apkg/identity.c src/apkg/adopt.c src/apkg/qualification.c src/apkg/channel_attestation.c src/apkg/attestation.c src/apkg/source_config.c src/apkg/summary.c src/apkg/inspect.c src/apkg/client_channel.c src/apkg/channel_install.c src/apkg/heads.c src/apkg/origin.c src/apkg/transfer.c src/apkg/http.c src/apkg/channel.c src/apkg/author.c src/apkg/source.c src/apkg/attributes.c src/apkg/blob.c src/apkg/archive.c src/apkg/client_ops.c src/apkg/bundle.c src/apkg/relations.c src/apkg/version.c src/apkg/tree.c src/apkg/operations.c src/apkg/alloc.c src/apkg/json.c src/apkg/context.c src/apkg/schema.c src/apkg/signed.c src/apkg/plan.c src/apkg/events.c src/apkg/execute.c src/apkg/client.c
+APKG_ENGINE = src/apkg/staging.c src/apkg/fetch.c src/apkg/client_mirror.c src/apkg/store.c src/apkg/system_place.c src/apkg/client_update.c src/apkg/inuse.c src/apkg/migrate.c src/apkg/unsigned.c src/apkg/news.c src/apkg/recent.c src/apkg/presentation.c src/apkg/legacy.c src/apkg/verify.c src/apkg/system.c src/apkg/sources.c src/apkg/policy.c src/apkg/self_update.c src/apkg/identity.c src/apkg/adopt.c src/apkg/qualification.c src/apkg/channel_attestation.c src/apkg/attestation.c src/apkg/source_config.c src/apkg/summary.c src/apkg/inspect.c src/apkg/client_channel.c src/apkg/channel_install.c src/apkg/heads.c src/apkg/origin.c src/apkg/transfer.c src/apkg/http.c src/apkg/channel.c src/apkg/author.c src/apkg/source.c src/apkg/attributes.c src/apkg/blob.c src/apkg/archive.c src/apkg/client_ops.c src/apkg/bundle.c src/apkg/relations.c src/apkg/version.c src/apkg/tree.c src/apkg/operations.c src/apkg/alloc.c src/apkg/json.c src/apkg/context.c src/apkg/schema.c src/apkg/signed.c src/apkg/plan.c src/apkg/events.c src/apkg/execute.c src/apkg/client.c
 APKG_SERVICES = src/pkg_ameta.c src/pkg_container.c src/pkg_sha256.c src/pkg_sha512.c src/pkg_ed25519.c src/pkg_target.c src/pkg_application.c src/pkg_fs_posix.c
-build/libapkg-test.dylib: $(APKG_ENGINE) $(APKG_SERVICES) include/apkg.h include/pkg_ameta.h src/apkg/internal.h src/apkg/changes.inc
+build/libapkg-test.dylib: $(APKG_ENGINE) $(APKG_SERVICES) include/apkg.h include/apkg_client.h include/pkg_ameta.h src/apkg/internal.h src/apkg/changes.inc
 	@mkdir -p build
 	$(CC) -std=c99 -Wall -Wextra -Werror -O1 -DPKG_FS_LOCAL_ONLY -DAPKG_TESTING -fPIC -shared -Iinclude -Isrc/apkg $(APKG_ENGINE) $(APKG_SERVICES) -o $@
+
+.PHONY: test-system-staging
+test-system-staging: build/apkg build/libapkg-test.dylib
+	cd tests/apkg && python3 -m unittest -v test_system_staging
+	cd tests/apkg && APKG_TEST_REPLACE_ASIDE=1 python3 -m unittest -v test_system_staging
 
 .PHONY: test-apkg
 test-apkg: build/test_preparation_memory build/test_channel_memory build/libapkg-test.dylib build/apkg build/apkg-core build/test_pm_common build/test_pm_rexx build/test_pm_dispatch build/libapkg.a check-common-symbols

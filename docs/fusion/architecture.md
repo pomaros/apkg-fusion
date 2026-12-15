@@ -145,6 +145,12 @@ configuration preservation and recovery. Resident components, deferred
 activation and boot fallback have explicit handling. Installer integration uses
 an agreed interface with recorded effects; rollback covers only those effects.
 
+For [deferred system updates](system-staging.md), the installed system
+stages a verified mirror and a request for one exact build. A distribution
+supplies the independent boot environment, trusted policy and rescue path.
+The common client checks the root journal even without a request, completes
+recovery offline and acknowledges a matching request only after success.
+
 ## Publication and qualifications
 
 One author description feeds packaging and publication. Authors can publish

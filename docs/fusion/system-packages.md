@@ -401,6 +401,10 @@ takeover input and the store.
 
 ### Fetch, then apply
 
+For a managed installation, [system staging](system-staging.md) combines the
+mirror and journal with a pending request, offline boot and acknowledgement.
+The lower-level commands below also support initial installation.
+
 A system updater applies at boot, from a RAM image, before any network
 exists. The work is split in two.
 
