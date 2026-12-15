@@ -454,7 +454,18 @@ apkg_status ak_objects_restore(apkg_ctx *ctx, const ak_json *j, int descriptor,
                        wanted[0]);
         goto done;
     }
+    /* Several files may share one missing blob. The archive stores and
+     * restores one object per digest. */
     qsort(wanted, count, 65, digest_order);
+    size_t unique = 1;
+    for (size_t i = 1; i < count; ++i) {
+        if (!strcmp(wanted[i], wanted[unique - 1]))
+            continue;
+        if (unique != i)
+            memcpy(wanted[unique], wanted[i], 65);
+        ++unique;
+    }
+    count = unique;
     code = channel_document(ctx, endpoint, observer, &document, &dn);
     if (!code && ak_json_parse(document, dn, &channel))
         code = APKG_INVALID;

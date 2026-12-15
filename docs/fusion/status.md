@@ -2242,6 +2242,23 @@ Limits and open work:
   base at exit, which is the reasoned cause of the Shell's "unfreed signal"
   report after a network command; that fix is unverified.
 
+## System staging
+
+The [handoff](system-staging.md) uses the common mirror selection, channel
+plan, store and journal. The [host suite](../../tests/apkg/test_system_staging.py)
+covers a signed v1 fixture, offline application after stopping the HTTP
+server, interrupted placement and recovery, loss of the request or retained
+objects, and a retry between commit and acknowledgement. Object restoration
+counts distinct digests when several files share the same content. Negative
+cases include policy and root mismatch, changed metadata, corrupt transfers,
+publication faults and a simulated running system. User data and an edited
+setting survive a successful update.
+
+The client cross-links for AArch64 AROS v1 hosted and native. The running
+`SYS:` check, handler flushes, physical reset during placement and recovery,
+and startup from the updated volume still need target qualification. A host
+process exit cannot establish power-loss durability.
+
 ## Replacement without ReplaceObject
 
 The engine refused every install where DOS lacks `ReplaceObject`, which is every

@@ -79,6 +79,8 @@ apkg_status ak_signature_check(apkg_bytes, apkg_bytes, const char *,
 int ak_channel_policy(const ak_json *, const char *, const char *);
 apkg_status ak_channel_validate(const ak_json *);
 apkg_status ak_channel_format(const apkg_channel *, char **);
+apkg_status ak_mirror_candidate(const apkg_channel *, const char *, uint64_t *,
+                                apkg_error **);
 apkg_status ak_channel_snapshot_check(const apkg_snapshot *, const apkg_channel *);
 apkg_status ak_channel_snapshot_capture(const apkg_snapshot *, apkg_channel *);
 apkg_status ak_channel_history_read(const apkg_snapshot *, const apkg_channel *,
