@@ -43,6 +43,7 @@ static void report(apkg_status code, apkg_result *result, apkg_error *error) {
         printf("record=%.*s\n", (int)apkg_result_get(result)->record.size,
                apkg_result_get(result)->record.data);
 }
+static int approve_all(void *user, const apkg_plan *plan, const char *text);
 static apkg_status request(apkg_client_action action, const char *root,
                            const char *argument, const char *pool,
                            int recommendations, int takeover,
@@ -220,8 +221,8 @@ static int apkg_main(int argc, char **argv) {
             "CHANNEL-ID EXECUTABLE [--check] [--confirm DIGEST]\npolicy ROOT "
             "POLICY-FILE [--confirm DIGEST]\nsource-add ROOT NAME ENDPOINT "
             "CHANNEL-ID | source-remove ROOT NAME | source-install ROOT NAME "
-            "[--recommends] [--takeover] | source-import ROOT FILE, each "
-            "[--confirm DIGEST]\nsource-list ROOT [--json] | source-enable|"
+            "[--recommends] [--takeover] | source-import ROOT FILE, each [--yes | "
+            "--confirm DIGEST]\nsource-list ROOT [--json] | source-enable|"
             "source-disable ROOT NAME\nsource-refresh ROOT [NAME] [--json] | "
             "source-search ROOT TEXT [--json]\nsystem-source ROOT [--json] | "
             "system-source ROOT NAME|ENDPOINT CHANNEL-ID [--package NAME]\n"
@@ -380,10 +381,12 @@ static int apkg_main(int argc, char **argv) {
         goto done;
     }
     if (!strcmp(argv[1], "source-import")) {
-        /* source-import ROOT FILE [--confirm DIGEST] */
-        if (argc != 4 && !(argc == 6 && !strcmp(argv[4], "--confirm")))
+        /* source-import ROOT FILE [--yes | --confirm DIGEST] */
+        int yes = argc == 5 && !strcmp(argv[4], "--yes");
+        if (argc != 4 && !yes && !(argc == 6 && !strcmp(argv[4], "--confirm")))
             return APKG_INVALID;
-        code = apkg_client_source_import(argv[2], argv[3], confirm,
+        code = apkg_client_source_import(argv[2], argv[3],
+                                         yes ? approve_all : confirm,
                                          argc == 6 ? argv[5] : NULL, NULL, &r,
                                          &e);
         goto done;
@@ -391,10 +394,12 @@ static int apkg_main(int argc, char **argv) {
     if (!strcmp(argv[1], "source-add") || !strcmp(argv[1], "source-remove") ||
         !strcmp(argv[1], "source-install")) {
         /* source-add ROOT NAME ENDPOINT CHANNEL-ID | source-remove ROOT NAME |
-         * source-install ROOT NAME [--recommends]; then [--confirm DIGEST] */
+         * source-install ROOT NAME [--recommends]; then
+         * [--yes | --confirm DIGEST]. --yes approves the plan it prints, as
+         * channel-update --yes does, for scripts and the Shell. */
         int add = !strcmp(argv[1], "source-add"),
             install = !strcmp(argv[1], "source-install"), recommends = 0,
-            takeover = 0;
+            takeover = 0, yes = 0;
         int fixed = add ? 6 : 4;
         if (argc < fixed)
             return APKG_INVALID;
@@ -403,21 +408,36 @@ static int apkg_main(int argc, char **argv) {
                 recommends = 1;
             else if (install && !strcmp(argv[i], "--takeover") && !takeover)
                 takeover = 1;
-            else if (!strcmp(argv[i], "--confirm") && !confirmation &&
+            else if (!strcmp(argv[i], "--yes") && !yes && !confirmation)
+                yes = 1;
+            else if (!strcmp(argv[i], "--confirm") && !confirmation && !yes &&
                      i + 1 < argc)
                 confirmation = argv[++i];
             else
                 return APKG_INVALID;
         }
-        code = add ? apkg_client_source_add(argv[2], argv[3], argv[4], argv[5],
-                                            confirm, (void *)confirmation, NULL,
-                                            &r, &e)
-               : install
-                   ? request(APKG_CLIENT_SOURCE_INSTALL, argv[2], argv[3],
-                             NULL, recommends, takeover, confirmation, &r, &e)
-                   : apkg_client_source_remove(argv[2], argv[3], confirm,
-                                               (void *)confirmation, NULL, &r,
-                                               &e);
+        apkg_confirm_fn decide = yes ? approve_all : confirm;
+        if (install && yes) {
+            apkg_client_request q = {0};
+            q.contract_version = APKG_CONTRACT_VERSION;
+            q.struct_size = sizeof q;
+            q.action = APKG_CLIENT_SOURCE_INSTALL;
+            q.root = argv[2];
+            q.argument = argv[3];
+            q.recommendations = recommends;
+            q.system_takeover = takeover;
+            q.confirm = approve_all;
+            code = apkg_client_request_apply(&q, &r, &e);
+        } else
+            code = add ? apkg_client_source_add(argv[2], argv[3], argv[4], argv[5],
+                                                decide, (void *)confirmation, NULL,
+                                                &r, &e)
+                   : install
+                       ? request(APKG_CLIENT_SOURCE_INSTALL, argv[2], argv[3],
+                                 NULL, recommends, takeover, confirmation, &r, &e)
+                       : apkg_client_source_remove(argv[2], argv[3], decide,
+                                                   (void *)confirmation, NULL, &r,
+                                                   &e);
         goto done;
     }
     if (!strcmp(argv[1], "self-update")) {

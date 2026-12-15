@@ -315,3 +315,20 @@ class SystemSource(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Yes(unittest.TestCase):
+    def test_yes_approves_the_printed_plan_without_a_digest(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = Sources(Path(d)); s.offer(s.main, 'client', '1.2', b'old')
+            add = cli('source-add', s.root, 'main', s.main, CHANNEL, '--yes')
+            self.assertEqual(add.returncode, 0, add.stdout + add.stderr)
+            self.assertIn('main', [r[1] for r in rows(cli('source-list', s.root))])
+            got = cli('source-install', s.root, 'client', '--yes')
+            self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+            self.assertEqual((s.root / 'client/Drawer/program').read_bytes(), b'old')
+            both = cli('source-install', s.root, 'client', '--yes', '--confirm', '0' * 64)
+            self.assertNotEqual(both.returncode, 0)
+            gone = cli('source-remove', s.root, 'main', '--yes')
+            self.assertEqual(gone.returncode, 0, gone.stdout + gone.stderr)
+            self.assertEqual(rows(cli('source-list', s.root)), [])
