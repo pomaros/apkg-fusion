@@ -404,6 +404,18 @@ apkg_status apkg_client_source_refresh(const char *root, const char *name,
     int json, const apkg_observer *, char **report, apkg_error **);
 apkg_status apkg_client_source_search(const char *root, const char *text,
     int json, char **result, apkg_error **);
+/* details: what the kept indexes of the enabled sources say about one exact
+ * package name, for a client's page of it; reads no network and changes
+ * nothing. One canonical JSON object: {"name","offers":[{"app_first_added",
+ * "archive_bytes","authority","category","chosen","first_added","license",
+ * "repository","revision","signature","source","summary","system","target",
+ * "target_matches","trust","version"}],"state"}, one offer per build in
+ * source order; "chosen" marks the build search reports and "state" is its
+ * search state. signature is valid, invalid, absent or unknown; trust is
+ * accepted, rejected or unknown; absent text facts are null. APKG_NOT_FOUND
+ * when no enabled source with a kept index offers the name. */
+apkg_status apkg_client_source_details(const char *root, const char *name,
+    char **result, apkg_error **);
 apkg_status apkg_client_source_import(const char *root, const char *file,
     apkg_confirm_fn, void *, const apkg_observer *, apkg_result **,
     apkg_error **);

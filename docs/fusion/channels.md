@@ -250,6 +250,13 @@ the list. The installed package's authority is kept: a build of the same
 name signed by another authority is never a replacement, and install refuses
 it with that reason.
 
+`apkg_client_source_details` answers for one exact name what a client's page
+of it shows: every build the enabled sources' kept indexes offer, with its
+source, version, archive size, target, author, signature and trust state and
+the signed presentation fields (summary, category, licence, repository), and
+which build search chooses. It is JSON only, reads no network and changes
+nothing.
+
 ### Limits
 
 A root lists at most 256 sources, and the canonical list in root state is at

@@ -969,6 +969,135 @@ apkg_status apkg_client_source_search(const char *root, const char *text,
     return code;
 }
 
+/* One optional presentation field as a JSON value: its text, or null. */
+static void field_json(ak_buf *b, apkg_bytes presentation, const char *field) {
+    char *text = NULL;
+    if (!apkg_presentation_field(presentation, field, &text, NULL) && text)
+        json_text(b, text, strlen(text));
+    else
+        ak_buf_add(b, "null");
+    apkg_client_text_free(text);
+}
+static void day_json(ak_buf *b, apkg_text day) {
+    if (day.size)
+        json_text(b, day.data, day.size);
+    else
+        ak_buf_add(b, "null");
+}
+static const char *signature_word(apkg_signature_state s) {
+    return s == APKG_SIGNATURE_VALID     ? "valid"
+           : s == APKG_SIGNATURE_INVALID ? "invalid"
+           : s == APKG_SIGNATURE_ABSENT  ? "absent"
+                                         : "unknown";
+}
+static const char *trust_word(apkg_trust_state t) {
+    return t == APKG_TRUST_ACCEPTED   ? "accepted"
+           : t == APKG_TRUST_REJECTED ? "rejected"
+                                      : "unknown";
+}
+apkg_status apkg_client_source_details(const char *root, const char *name,
+                                       char **result, apkg_error **e) {
+    apkg_ctx *c = NULL;
+    apkg_snapshot *s = NULL;
+    ak_source *rows = NULL;
+    size_t count = 0, nhits = 0, cap = 0, kept = 0, chosen = 0;
+    ak_sources_local local = {0};
+    apkg_channel **channels = NULL;
+    hit *hits = NULL;
+    ak_buf b = {0};
+    apkg_status code;
+    if (e)
+        *e = NULL;
+    if (!result)
+        return APKG_INVALID;
+    *result = NULL;
+    if (!root || !name || !*name || strlen(name) > 255)
+        return APKG_INVALID;
+    b.max = AK_MAX;
+    code = open_read(root, &c, &s, e);
+    if (!code)
+        code = ak_sources_rows(s->raw, &rows, &count, 0);
+    if (!code)
+        code = ak_sources_local_read(c->root, &local);
+    if (!code && !(channels = calloc(count ? count : 1, sizeof *channels)))
+        code = APKG_NOMEM;
+    /* As search reads them: kept indexes of enabled sources, no network.
+     * collect() matches names and summaries; only the exact name stays. */
+    for (size_t k = 0; !code && k < count; k++) {
+        ak_source_kept_info info;
+        if (ak_source_disabled(&local, rows[k].name))
+            continue;
+        if (ak_source_kept(c, &rows[k], &channels[k], &info) == APKG_NOMEM)
+            code = APKG_NOMEM;
+        else if (channels[k])
+            code = collect(s, channels[k], k, name, &hits, &nhits, &cap);
+    }
+    for (size_t i = 0; !code && i < nhits; i++)
+        if (hits[i].row->name.size == strlen(name) &&
+            !memcmp(hits[i].row->name.data, name, hits[i].row->name.size))
+            hits[kept++] = hits[i];
+    if (!code && !kept)
+        code = ak_fail(e, APKG_NOT_FOUND,
+                       "no enabled source with a kept index offers this name",
+                       name);
+    if (!code && kept > 1)
+        qsort(hits, kept, sizeof *hits, hit_cmp);
+    if (!code) {
+        const char *state = search_state(hits, kept, &chosen);
+        ak_buf_add(&b, "{\"name\":");
+        json_text(&b, name, strlen(name));
+        ak_buf_add(&b, ",\"offers\":[");
+        for (size_t i = 0; i < kept; i++) {
+            const apkg_channel_entry_view *r = hits[i].row;
+            ak_buf_add(&b, "%s{\"app_first_added\":", i ? "," : "");
+            day_json(&b, r->app_first_added);
+            ak_buf_add(&b, ",\"archive_bytes\":\"%" PRIu64 "\",\"authority\":",
+                       r->archive_bytes);
+            json_text(&b, r->authority.data, r->authority.size);
+            ak_buf_add(&b, ",\"category\":");
+            field_json(&b, r->presentation, "category");
+            ak_buf_add(&b, ",\"chosen\":%s,\"first_added\":",
+                       i == chosen ? "true" : "false");
+            day_json(&b, r->first_added);
+            ak_buf_add(&b, ",\"license\":");
+            field_json(&b, r->presentation, "license");
+            ak_buf_add(&b, ",\"repository\":");
+            field_json(&b, r->presentation, "repository");
+            ak_buf_add(&b,
+                       ",\"revision\":\"%" PRIu64 "\",\"signature\":\"%s\","
+                       "\"source\":",
+                       r->revision, signature_word(r->signature));
+            json_text(&b, rows[hits[i].source].name,
+                      strlen(rows[hits[i].source].name));
+            ak_buf_add(&b, ",\"summary\":");
+            field_json(&b, r->presentation, "summary");
+            ak_buf_add(&b, ",\"system\":%s,\"target\":",
+                       hits[i].system ? "true" : "false");
+            json_text(&b, r->target.data, r->target.size);
+            ak_buf_add(&b, ",\"target_matches\":%s,\"trust\":\"%s\","
+                           "\"version\":",
+                       r->target_matches ? "true" : "false",
+                       trust_word(r->author_trust));
+            json_text(&b, r->version.data, r->version.size);
+            ak_buf_add(&b, "}");
+        }
+        ak_buf_add(&b, "],\"state\":\"%s\"}", state);
+        code = finish(&b, result);
+    }
+    if (code && e && !*e)
+        ak_fail(e, code, "the kept source indexes cannot be read", root);
+    free(b.data);
+    free(hits);
+    for (size_t k = 0; channels && k < count; k++)
+        apkg_channel_free(channels[k]);
+    free(channels);
+    ak_sources_local_free(&local);
+    free(rows);
+    apkg_snapshot_free(s);
+    apkg_close(c);
+    return code;
+}
+
 /* ---- distribution defaults ---------------------------------------------- */
 
 /* The import file is written by people: whitespace and any key order are
