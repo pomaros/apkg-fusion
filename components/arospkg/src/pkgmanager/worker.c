@@ -189,7 +189,7 @@ static void worker_main(void)
     m = j->done;
     m->kind = PM_DONE;
     m->seq = j->seq;
-    strncpy(m->id, j->id, sizeof m->id - 1);
+    snprintf(m->id, sizeof m->id, "%.*s", (int)sizeof m->id - 1, j->id);
     m->status = st;
     m->err = e;
     m->plan = plan;

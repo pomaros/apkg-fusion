@@ -47,6 +47,7 @@ static const cmddef cmds[] = {
 #endif
     { RXC_RUN,          "RUN",          1, { A_POS_PKG }, 1 },
     { RXC_VERIFY,       "VERIFY",       1, { A_POS_PKG }, 1 },
+    { RXC_UPGRADEALL,   "UPGRADEALL",   0, { 0 }, 0 },
 };
 #define NCMDS (int)(sizeof cmds / sizeof cmds[0])
 

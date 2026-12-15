@@ -57,6 +57,52 @@ static apkg_event_action progress(void *user, const apkg_event *event) {
     post(j, m);
     return j->cancel ? APKG_REQUEST_CANCEL : APKG_CONTINUE;
 }
+/* Upgrade all: the user confirmed the list; each package's plan is
+ * approved as the engine makes it. */
+static int approve(void *user, const apkg_plan *plan, const char *text) {
+    job *j = user;
+    (void)plan; (void)text;
+    return !j->cancel;
+}
+/* The names of the list, one at a time, through the same call as
+ * `apkg source-install NAME`. One that fails leaves the others. */
+static apkg_status upgrade_all(job *j, const apkg_observer *observer,
+                               apkg_result **last, apkg_error **first) {
+    const char *p = j->common_names ? j->common_names : "";
+    apkg_status code = APKG_OK;
+    pm_msg *d = j->done;
+    for (const char *q = p; *q; q++) if (*q == '\n') d->all_n++;
+    while (*p) {
+        char name[256];
+        size_t n = strcspn(p, "\n");
+        apkg_result *result = NULL;
+        apkg_error *detail = NULL;
+        apkg_status one;
+        if (j->cancel) { d->all_stopped = 1; break; }
+        if (n && n < sizeof name) {
+            memcpy(name, p, n); name[n] = 0;
+            one = apkg_client_source_install(j->root, name, 0, approve, j, observer, &result, &detail);
+            if (one == APKG_OK) d->all_done++;
+            else if (one == APKG_CANCELLED && j->cancel) { d->all_stopped = 1; apkg_error_free(detail); detail = NULL; }
+            else {
+                if (!d->all_failed++) {
+                    snprintf(d->all_first, sizeof d->all_first, "%s", name);
+                    code = one; *first = detail; detail = NULL;
+                }
+            }
+            if (result && apkg_result_get(result)->outcome == APKG_NEEDS_RECOVERY) {
+                apkg_result_free(*last); *last = result; result = NULL;
+                apkg_error_free(detail);
+                break;
+            }
+            apkg_result_free(result);
+            apkg_error_free(detail);
+        }
+        p += n;
+        if (*p) p++;
+    }
+    return code;
+}
 pkg_status pm_common_install(job *j, pkg_err *error) {
     apkg_result *result = NULL;
     apkg_error *detail = NULL;
@@ -115,6 +161,21 @@ pkg_status pm_common_install(job *j, pkg_err *error) {
             j->done->common_catalogue = NULL;
             status = APKG_CANCELLED;
         }
+    } else if (j->kind == JOB_COMMON_SOURCES_REFRESH) {
+        /* id: one source, or "" for every enabled source. The report is
+         * the window's record of what each source gave. */
+        char *report = NULL;
+        status = apkg_client_source_refresh(j->root, *j->id ? j->id : NULL, 0,
+                                            &observer, &report, &detail);
+        if (report) {
+            size_t size = strlen(report) + 1;
+            j->done->common_record = AllocVec(size, MEMF_PUBLIC);
+            if (j->done->common_record) memcpy(j->done->common_record, report, size);
+            else if (!status) status = APKG_NOMEM;
+        }
+        apkg_client_text_free(report);
+    } else if (j->kind == JOB_COMMON_UPGRADE_ALL) {
+        status = upgrade_all(j, &observer, &result, &detail);
     } else if (j->kind == JOB_COMMON_SOURCE_ADD) {
         status = apkg_client_source_add(j->root, j->id, j->common_package,
                                        j->common_pool, ask, j, &observer,
@@ -206,10 +267,14 @@ pkg_status pm_common_install(job *j, pkg_err *error) {
         memset(error, 0, sizeof *error);
         error->status = legacy;
         if (detail) {
+            /* As the Shell prints it, MESSAGE: SUBJECT, in two fields. */
             const apkg_error_view *v = apkg_error_get(detail);
             snprintf(error->summary, sizeof error->summary, "%.*s",
                      (int)v->message.size,
                      v->message.data ? v->message.data : "");
+            snprintf(error->subject, sizeof error->subject, "%.*s",
+                     (int)v->subject.size,
+                     v->subject.data ? v->subject.data : "");
         } else if (status != APKG_OK)
             snprintf(error->summary, sizeof error->summary,
                      "signed installation refused (code %d)", (int)status);
