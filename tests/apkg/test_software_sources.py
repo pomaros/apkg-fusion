@@ -26,14 +26,20 @@ def by_name(result):
     return {r[0]: r for r in rows(result)}
 
 
+def as_json(result):
+    """The JSON line of a command, which must be canonical: the engine's own
+    strict reader takes only sorted keys, string numbers and no spaces."""
+    text = result.stdout.split('\nstatus=')[0]
+    value = json.loads(text)
+    assert text == json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False), text
+    assert not re.search(r'\d', re.sub(r'"(?:[^"\\]|\\.)*"', '""', text)), text
+    return value
+
+
 def listing(root):
     result = cli('source-list', root, '--json')
     assert result.returncode == 0, result.stdout + result.stderr
-    return json.loads(result.stdout.split('\nstatus=')[0])
-
-
-def as_json(result):
-    return json.loads(result.stdout.split('\nstatus=')[0])
+    return as_json(result)
 
 
 def kept(root):
@@ -91,8 +97,8 @@ class KeptIndexes(unittest.TestCase):
             self.assertRegex(row[6], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
             self.assertEqual(row[8], '1')
             first = listing(s.root)['sources'][0]
-            self.assertEqual((first['index'], first['sequence']), ('kept', 1))
-            self.assertGreaterEqual(first['age_seconds'], 0)
+            self.assertEqual((first['index'], first['sequence'], first['order']), ('kept', '1', '1'))
+            self.assertGreaterEqual(int(first['age_seconds']), 0)
             self.assertIsNone(listing(s.root)['system'])
             # Only short names beside the root, readable by FFS.
             self.assertTrue(all(len(p.name) <= 30 for p in kept(s.root).iterdir()))
@@ -110,7 +116,7 @@ class KeptIndexes(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             report = {x['name']: x for x in as_json(result)['sources']}
             self.assertEqual(report['main']['result'], 'offline')
-            self.assertEqual(report['main']['sequence'], 1)
+            self.assertEqual(report['main']['sequence'], '1')
             self.assertIsNotNone(report['main']['fetched'])
             self.assertEqual(by_name(cli('source-search', s.root, ''))['client'][2], 'main')
             # The choice needs the unreachable source: refused, and named.
@@ -158,7 +164,7 @@ class KeptIndexes(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 row = rows(result)[0]
                 self.assertEqual((row[1], row[4]), ('refused', '2'), row)
-                self.assertEqual(listing(s.root)['sources'][0]['sequence'], 2)
+                self.assertEqual(listing(s.root)['sources'][0]['sequence'], '2')
                 self.assertEqual(by_name(cli('source-search', s.root, 'client'))['client'][1], '1.1-r3')
                 shutil.rmtree(s.main)
             self.assertIn('other content', rows(result)[0][5])
@@ -179,7 +185,7 @@ class Search(unittest.TestCase):
             results = {x['name']: x for x in everything['results']}
             self.assertEqual(sorted(results), ['client', 'tool'])
             self.assertEqual((results['tool']['source'], results['tool']['version']), ('extra', '2.0'))
-            self.assertEqual(results['tool']['also'], [dict(source='main', version='1.0', revision=3)])
+            self.assertEqual(results['tool']['also'], [dict(source='main', version='1.0', revision='3')])
             self.assertEqual([x['name'] for x in everything['sources']], ['main', 'extra'])
             self.assertEqual(confirmed('source-install', s.root, 'tool').returncode, 0)
             self.assertEqual(by_name(cli('source-search', s.root, 'tool'))['tool'][3], 'current')

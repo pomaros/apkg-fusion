@@ -369,32 +369,38 @@ static void system_json(ak_buf *b, const ak_sources_local *l) {
         ak_buf_add(b, "null");
         return;
     }
-    ak_buf_add(b, "{\"name\":");
+    ak_buf_add(b, "{\"channel\":\"%s\",\"endpoint\":\"%s\",\"name\":",
+               l->system_id, l->system_endpoint);
     if (*l->system_name)
         ak_buf_add(b, "\"%s\"", l->system_name);
     else
         ak_buf_add(b, "null");
-    ak_buf_add(b, ",\"endpoint\":\"%s\",\"channel\":\"%s\",\"package\":\"%s\"}",
-               l->system_endpoint, l->system_id, l->system_package);
+    ak_buf_add(b, ",\"package\":\"%s\"}", l->system_package);
 }
-static void kept_json(ak_buf *b, const ak_source_kept_info *k, long long now) {
-    char fetched[24];
-    utc(k->present ? k->fetched : -1, fetched);
-    ak_buf_add(b, "\"fetched\":");
-    if (k->present && k->fetched >= 0)
-        ak_buf_add(b, "\"%s\",\"age_seconds\":%lld", fetched,
-                   now > k->fetched ? now - k->fetched : 0);
-    else
-        ak_buf_add(b, "null,\"age_seconds\":null");
-    ak_buf_add(b, ",\"published\":");
+/* JSON values of a kept index's facts: quoted strings or null. Output is
+ * canonical (sorted keys, numbers as strings) so that the engine's own
+ * reader, and any strict one, takes it. */
+typedef struct {
+    char age[32], fetched[32], published[24], sequence[32];
+} kept_values;
+static void kept_json(const ak_source_kept_info *k, long long now,
+                      kept_values *v) {
+    char when[24];
+    utc(k->present ? k->fetched : -1, when);
+    strcpy(v->age, "null");
+    strcpy(v->fetched, "null");
+    strcpy(v->published, "null");
+    strcpy(v->sequence, "null");
+    if (k->present && k->fetched >= 0) {
+        snprintf(v->fetched, sizeof v->fetched, "\"%s\"", when);
+        snprintf(v->age, sizeof v->age, "\"%lld\"",
+                 now > k->fetched ? now - k->fetched : 0);
+    }
     if (k->present && strcmp(k->published, "-"))
-        ak_buf_add(b, "\"%s\"", k->published);
-    else
-        ak_buf_add(b, "null");
+        snprintf(v->published, sizeof v->published, "\"%s\"", k->published);
     if (k->present)
-        ak_buf_add(b, ",\"sequence\":%" PRIu64, k->sequence);
-    else
-        ak_buf_add(b, ",\"sequence\":null");
+        snprintf(v->sequence, sizeof v->sequence, "\"%" PRIu64 "\"",
+                 k->sequence);
 }
 static void kept_text(ak_buf *b, const ak_source_kept_info *k) {
     char fetched[24];
@@ -462,14 +468,17 @@ static void list_into(apkg_ctx *c, const ak_source *rows, size_t count,
         int enabled = !ak_source_disabled(local, rows[i].name);
         ak_source_kept_facts(c->root, &rows[i], &k);
         if (json) {
+            kept_values v;
+            kept_json(&k, now, &v);
             ak_buf_add(b,
-                       "%s{\"order\":%zu,\"name\":\"%s\",\"channel\":\"%s\","
-                       "\"endpoint\":\"%s\",\"enabled\":%s,\"index\":\"%s\",",
-                       i ? "," : "", i + 1, rows[i].name, rows[i].id,
-                       rows[i].endpoint, enabled ? "true" : "false",
-                       k.present ? "kept" : "none");
-            kept_json(b, &k, now);
-            ak_buf_add(b, "}");
+                       "%s{\"age_seconds\":%s,\"channel\":\"%s\",\"enabled\":%s,"
+                       "\"endpoint\":\"%s\",\"fetched\":%s,\"index\":\"%s\","
+                       "\"name\":\"%s\",\"order\":\"%zu\",\"published\":%s,"
+                       "\"sequence\":%s}",
+                       i ? "," : "", v.age, rows[i].id,
+                       enabled ? "true" : "false", rows[i].endpoint, v.fetched,
+                       k.present ? "kept" : "none", rows[i].name, i + 1,
+                       v.published, v.sequence);
         } else {
             ak_buf_add(b, "%zu\t%s\t%s\t%s\t%s\t%s\t", i + 1, rows[i].name,
                        rows[i].id, rows[i].endpoint,
@@ -511,7 +520,7 @@ apkg_status apkg_client_source_list_format(const char *root, int json,
         if (json) {
             ak_buf_add(&b, ",\"system\":");
             system_json(&b, &local);
-            ak_buf_add(&b, "}\n");
+            ak_buf_add(&b, "}");
         }
         code = finish(&b, text);
     }
@@ -629,12 +638,16 @@ apkg_status apkg_client_source_refresh(const char *root, const char *name,
         if (status && !first)
             first = status;
         if (json) {
-            ak_buf_add(&b, "%s{\"name\":\"%s\",\"result\":\"%s\",",
-                       done ? "," : "", rows[i].name, refresh_names[r]);
-            kept_json(&b, &facts, now);
-            ak_buf_add(&b, ",\"detail\":");
+            kept_values v;
+            kept_json(&facts, now, &v);
+            ak_buf_add(&b, "%s{\"age_seconds\":%s,\"detail\":", done ? "," : "",
+                       v.age);
             json_text(&b, detail, strlen(detail));
-            ak_buf_add(&b, "}");
+            ak_buf_add(&b,
+                       ",\"fetched\":%s,\"name\":\"%s\",\"published\":%s,"
+                       "\"result\":\"%s\",\"sequence\":%s}",
+                       v.fetched, rows[i].name, v.published, refresh_names[r],
+                       v.sequence);
         } else {
             ak_buf_add(&b, "%s\t%s\t", rows[i].name, refresh_names[r]);
             kept_text(&b, &facts);
@@ -645,7 +658,7 @@ apkg_status apkg_client_source_refresh(const char *root, const char *name,
         done++;
     }
     if (json)
-        ak_buf_add(&b, "]}\n");
+        ak_buf_add(&b, "]}");
     if (!code && name && !done) {
         code = ak_fail(e, APKG_NOT_FOUND, "the root lists no such source", name);
         goto out;
@@ -831,16 +844,9 @@ static void emit_group(ak_buf *b, int json, const ak_source *rows,
     char *summary = NULL;
     apkg_presentation_field(h->row->presentation, "summary", &summary, NULL);
     size_t slen = summary ? strlen(summary) : 0;
-    if (json) {
-        ak_buf_add(b, "%s{\"name\":", emitted ? "," : "");
-        json_text(b, h->row->name.data, h->row->name.size);
-        ak_buf_add(b, ",\"version\":");
-        json_text(b, h->row->version.data, h->row->version.size);
-        ak_buf_add(b, ",\"revision\":%" PRIu64 ",\"source\":\"%s\",\"authority\":",
-                   h->row->revision, rows[h->source].name);
-        json_text(b, h->row->authority.data, h->row->authority.size);
-        ak_buf_add(b, ",\"state\":\"%s\",\"also\":[", state);
-    } else {
+    if (json)
+        ak_buf_add(b, "%s{\"also\":[", emitted ? "," : "");
+    else {
         column(b, h->row->name.data, h->row->name.size);
         ak_buf_add(b, "\t");
         column(b, h->row->version.data, h->row->version.size);
@@ -856,10 +862,13 @@ static void emit_group(ak_buf *b, int json, const ak_source *rows,
             if (build_order(group[k].row, pick->row) == 1)
                 pick = &group[k];
         if (json) {
-            ak_buf_add(b, "%s{\"source\":\"%s\",\"version\":", also ? "," : "",
+            ak_buf_add(b,
+                       "%s{\"revision\":\"%" PRIu64 "\",\"source\":\"%s\","
+                       "\"version\":",
+                       also ? "," : "", pick->row->revision,
                        rows[o->source].name);
             json_text(b, pick->row->version.data, pick->row->version.size);
-            ak_buf_add(b, ",\"revision\":%" PRIu64 "}", pick->row->revision);
+            ak_buf_add(b, "}");
         } else {
             ak_buf_add(b, "%s%s=", also ? "," : "", rows[o->source].name);
             column(b, pick->row->version.data, pick->row->version.size);
@@ -868,11 +877,20 @@ static void emit_group(ak_buf *b, int json, const ak_source *rows,
         also++;
     }
     if (json) {
-        ak_buf_add(b, "],\"summary\":");
+        ak_buf_add(b, "],\"authority\":");
+        json_text(b, h->row->authority.data, h->row->authority.size);
+        ak_buf_add(b, ",\"name\":");
+        json_text(b, h->row->name.data, h->row->name.size);
+        ak_buf_add(b,
+                   ",\"revision\":\"%" PRIu64 "\",\"source\":\"%s\","
+                   "\"state\":\"%s\",\"summary\":",
+                   h->row->revision, rows[h->source].name, state);
         if (summary)
             json_text(b, summary, slen);
         else
             ak_buf_add(b, "null");
+        ak_buf_add(b, ",\"version\":");
+        json_text(b, h->row->version.data, h->row->version.size);
         ak_buf_add(b, "}");
     } else {
         ak_buf_add(b, "%s\t", also ? "" : "-");
@@ -933,7 +951,7 @@ apkg_status apkg_client_source_search(const char *root, const char *text,
     if (!code && json) {
         ak_buf_add(&b, "],");
         list_into(c, rows, count, &local, 1, &b);
-        ak_buf_add(&b, "}\n");
+        ak_buf_add(&b, "}");
     }
     if (!code)
         code = finish(&b, result);
@@ -1337,10 +1355,9 @@ apkg_status apkg_client_system_source_get(const char *root, int json,
     if (!code && !local.system)
         code = ak_fail(e, APKG_NOT_FOUND, "the root has no system source", root);
     if (!code) {
-        if (json) {
+        if (json)
             system_json(&b, &local);
-            ak_buf_add(&b, "\n");
-        } else
+        else
             ak_buf_add(&b, "%s\t%s\t%s\t%s\n",
                        *local.system_name ? local.system_name : "-",
                        local.system_endpoint, local.system_id,

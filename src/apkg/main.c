@@ -351,7 +351,7 @@ static int apkg_main(int argc, char **argv) {
                    ? apkg_client_system_source_get(argv[2], json, &list, &e)
                    : apkg_client_source_list_format(argv[2], json, &list, &e);
         if (list)
-            fputs(list, stdout);
+            printf(json ? "%s\n" : "%s", list);
         apkg_client_text_free(list);
         goto done;
     }

@@ -325,8 +325,10 @@ apkg_status apkg_client_source_install(const char *root, const char *name,
  * list, kept beside the root in ROOT.apkg-sources (docs/fusion/channels.md,
  * "Software Sources"). None of these calls grants a key or changes what the
  * root's policy permits. Every `json` argument selects the output form: 0
- * gives tab-separated text lines, 1 one JSON object. Text is owned by the
- * caller and released with apkg_client_text_free.
+ * gives tab-separated text lines, 1 one canonical JSON object (sorted keys,
+ * numbers as strings, no whitespace, no trailing newline), which the
+ * engine's own strict reader parses. Text is owned by the caller and
+ * released with apkg_client_text_free.
  *
  * enable: keep a listed source but leave it out of refresh, search and
  * install (enabled 0), or take it back in (1). Local and immediate; no plan.
@@ -336,9 +338,10 @@ apkg_status apkg_client_source_install(const char *root, const char *name,
  * tab-separated; STATE is enabled or disabled, INDEX none or kept, FETCHED an
  * UTC time (YYYY-MM-DDTHH:MM:SSZ) or -, PUBLISHED the snapshot's publisher
  * day or -, SEQUENCE the kept snapshot's sequence or -. JSON:
- * {"sources":[{"order","name","channel","endpoint","enabled","index",
- * "fetched","age_seconds","published","sequence"}],"system":S} with S as
- * system_source_get gives it, or null. Reads no network.
+ * {"sources":[{"age_seconds","channel","enabled","endpoint","fetched",
+ * "index","name","order","published","sequence"}],"system":S}, S as
+ * system_source_get gives it or null; unknown facts are null. Reads no
+ * network.
  *
  * refresh: fetch and verify the index of one source (name) or of every
  * enabled source (name NULL) and keep each verified snapshot. A snapshot
@@ -348,7 +351,9 @@ apkg_status apkg_client_source_install(const char *root, const char *name,
  * PUBLISHED SEQUENCE DETAIL, RESULT one of updated, unchanged, offline,
  * refused or none (no usable index). *report is set whenever the root could
  * be read; the status is APKG_OK when every refreshed source has a usable
- * index, else the status of the first one without.
+ * index, else the status of the first one without. JSON: {"sources":
+ * [{"age_seconds","detail","fetched","name","published","result",
+ * "sequence"}]}.
  *
  * search: one result list over the kept indexes of all enabled sources,
  * matching `text` case-insensitively in package names and summaries (empty
@@ -357,9 +362,10 @@ apkg_status apkg_client_source_install(const char *root, const char *name,
  * the earlier source), its source, the other sources that offer the name,
  * and a state: install, upgrade, current, older, other-authority, conflict,
  * system or unavailable. Text: NAME VERSION SOURCE STATE ALSO SUMMARY, ALSO
- * a comma-separated SOURCE=VERSION list or -. JSON: {"results":[{"name",
- * "version","revision","source","authority","state","also":[{"source",
- * "version"}],"summary"}],"sources":[as list_format]}. Reads no network.
+ * a comma-separated SOURCE=VERSION list or -. JSON: {"results":[{"also":
+ * [{"revision","source","version"}],"authority","name","revision","source",
+ * "state","summary","version"}],"sources":[as list_format]}. Reads no
+ * network.
  *
  * import: add the sources of a distribution file that the root does not list
  * yet, in file order after the existing ones, through one source-list plan
@@ -379,7 +385,7 @@ apkg_status apkg_client_source_install(const char *root, const char *name,
  * NULL means aros-base. Application sources never supply a system package,
  * and this selection grants nothing: system permission comes only from the
  * root's policy. system_source_get: NAME ENDPOINT CHANNEL-ID PACKAGE (NAME -
- * for a bare endpoint) or JSON {"name","endpoint","channel","package"};
+ * for a bare endpoint) or JSON {"channel","endpoint","name","package"};
  * APKG_NOT_FOUND when none is selected. */
 apkg_status apkg_client_source_enable(const char *root, const char *name,
                                       int enabled, apkg_error **);
