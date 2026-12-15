@@ -135,18 +135,195 @@ resulting order. Adding a source first opens and verifies its channel under
 the current policy, so it never stands in for granting the channel key.
 Removing one leaves what was installed from it in place. Names are 1 to 63
 letters, digits, `.`, `_` or `-`, starting with a letter or digit; names and
-endpoint/channel pairs are unique, and a root lists at most 16 sources.
+endpoint/channel pairs are unique, and a root lists at most 256 sources (see
+[limits](#limits)).
 
-`source-install` reads every listed source in order and installs or upgrades
+`source-install` reads every enabled source in order and installs or upgrades
 the named package. The newest trusted candidate for the root's target wins;
 an equal version and revision goes to the earlier source. Dependencies are
 pooled across the list under the same rule, and each package is prepared from
 the source that offers it. Each source that supplies a package advances its own
 replay floor and contributes its observations; the others are untouched. A
-source that cannot be read, the same name from two authorities, and candidates
-with no defined order refuse rather than narrow the choice silently. A package
+source that cannot be read and has no [kept index](#kept-indexes-and-offline-use),
+the same name from two authorities, and candidates with no defined order
+refuse rather than narrow the choice silently. System packages never come
+from this list (see [system updates](#system-updates)). A package
 that is already current yields an unchanged result. Rollback keeps the current
 list, and a list change itself is never rolled back.
+
+## Software Sources
+
+Software Sources build on the root source list above, in the way apt and dnf
+manage their repositories. The list itself, its order and every addition or
+removal stay in root state and change only through an approved plan. What a
+machine keeps about each source locally (whether it is enabled, its last
+verified index, the system source) is local, unsigned state beside the root.
+None of it grants a key or a permission.
+
+```sh
+apkg source-list ROOT [--json]
+apkg source-enable ROOT NAME
+apkg source-disable ROOT NAME
+apkg source-refresh ROOT [NAME] [--json]
+apkg source-search ROOT TEXT [--json]
+apkg source-import ROOT FILE [--confirm DIGEST]
+apkg system-source ROOT [--json]
+apkg system-source ROOT NAME [--package NAME]
+apkg system-source ROOT ENDPOINT CHANNEL-ID [--package NAME]
+```
+
+The same operations are client calls in `include/apkg_client.h`, one per
+operation: `apkg_client_source_enable`, `apkg_client_source_list_format`,
+`apkg_client_source_refresh`, `apkg_client_source_search`,
+`apkg_client_source_import`, `apkg_client_system_source_set` and
+`apkg_client_system_source_get`. Each output is tab-separated text lines or,
+with `json` set, one canonical JSON object: sorted keys, numbers as strings,
+no whitespace, so the engine's own reader can parse it. The header describes
+every column and field.
+
+### Enabled and disabled sources
+
+A disabled source stays in the list, in its place, with its kept index. It
+is not refreshed, searched or installed from until it is enabled again.
+Enabling and disabling take effect at once and need no plan, because neither
+widens what the root trusts. A source that is removed and added again starts
+enabled. `source-list` shows, per source: order, name, channel ID, endpoint,
+`enabled` or `disabled`, whether an index is kept, when it was fetched (UTC),
+the publisher day of that snapshot and its sequence.
+
+### Kept indexes and offline use
+
+Each time a source's channel is read and verified (`source-add`,
+`source-import`, `source-refresh`, `source-install`), the exact signed
+snapshot is kept for it. `source-refresh` reads one source or every enabled
+source and reports per source one of:
+
+| Result | Meaning |
+|---|---|
+| `updated` | A newer verified snapshot is now kept. |
+| `unchanged` | The source still serves the kept snapshot. |
+| `offline` | The source cannot be reached; its kept index stays in use. |
+| `refused` | The source served something not accepted, such as an older snapshot or other content at the kept sequence; the kept index stays. |
+| `none` | No usable index: the source cannot be read and nothing valid is kept. |
+
+The report gives the fetch time and the publisher day of the index in use,
+so an old index is visible as such. The command fails only when a source has
+no usable index.
+
+A kept index is never trusted by itself. Every use reads it again under the
+root's current policy and replay floor, as a freshly fetched channel is read,
+so a withdrawn channel key, a damaged file or a snapshot below the root's
+floor makes it unusable. A source is always read with the kept snapshot's
+sequence as its minimum: a server can never move a machine back to an older
+index, and two different snapshots at one sequence are refused. To accept a
+channel that was legitimately started over, remove the source and add it
+again.
+
+`source-search` and `source-list` read no network. `source-install` reads
+every enabled source live. A source that cannot be read takes part with its
+kept index: its packages still count when the newest build is chosen, but a
+choice that needs its archives refuses and names the source, rather than
+silently installing something else. A source with no kept index refuses as
+before.
+
+### Search
+
+`source-search ROOT TEXT` matches package names and summaries,
+case-insensitively, over the kept indexes of all enabled sources and returns
+one row per package name: the build `source-install` would choose, its
+source, the other sources offering the name with their newest version, and a
+state.
+
+| State | Meaning |
+|---|---|
+| `install`, `upgrade` | The build install would choose. |
+| `current` | The installed build is the newest offered. |
+| `older` | Only builds older than the installed one are offered. |
+| `other-authority` | Offered only by another authority than the installed package's. |
+| `conflict` | Install would refuse: several authorities, or builds without an order. |
+| `system` | A system package, which no application source supplies. |
+| `unavailable` | Untrusted, or built for another system. |
+
+The choice follows install exactly: the newest trusted build for the root's
+target wins, and an equal version and revision goes to the earlier source in
+the list. The installed package's authority is kept: a build of the same
+name signed by another authority is never a replacement, and install refuses
+it with that reason.
+
+### Limits
+
+A root lists at most 256 sources, and the canonical list in root state is at
+most 64 KiB (about 250 sources with 200-byte endpoints). Additions beyond
+either refuse with `APKG_LIMIT` before any source is read. While installing,
+the indexes of all enabled sources are held at once and together may use at
+most half of the context's working memory; beyond that install refuses and
+asks to disable sources.
+
+### Distribution defaults
+
+A distribution ships its default sources as a file and imports it once,
+typically right after `apkg init`:
+
+```json
+{
+  "sources": [
+    {"name": "aros", "endpoint": "https://example.org/aros", "channel": "<32 hex digits>"},
+    {"name": "extras", "endpoint": "https://example.org/extras", "channel": "<32 hex digits>", "enabled": false}
+  ],
+  "system": {"source": "aros", "package": "aros-base"}
+}
+```
+
+`source-import ROOT FILE` adds the sources the root does not list yet, in
+file order after the existing ones, through one plan, and keeps their
+indexes. `enabled` (default `true`) applies only to sources it adds. A source
+the root already lists at the same endpoint and channel is skipped, so the
+import can run again after an update without undoing the user's choices; a
+listed name with another endpoint or channel refuses. `system` is optional:
+either `{"source": NAME}` or `{"endpoint": ..., "channel": ...}`, each with an
+optional `package` (default `aros-base`), and it applies only when the root
+has no system source yet. Whitespace and key order are free; keys and values
+are as shown.
+
+### System updates
+
+Application sources never supply a system package (descriptor kind `system`):
+`source-install` refuses one by name, and does not take one as a dependency
+either, whatever the source and whatever its signer may do elsewhere. Adding
+an application source therefore never changes where `aros-base` comes from.
+Permission to place a system package comes only from the root's trust policy
+(the `system` permission of an authority), as before.
+
+The system source is chosen separately: `system-source ROOT NAME` copies the
+endpoint and channel of a listed source, `system-source ROOT ENDPOINT
+CHANNEL-ID` names them directly, and `--package` names the system package.
+Because the selection is a copy, later changes to the source list leave it
+in place. The selection only supplies defaults:
+
+```sh
+apkg system-stage ROOT WORK
+apkg system-boot ROOT WORK --policy FILE --yes
+```
+
+are the [staging](system-staging.md) commands with the channel, package and
+endpoint taken from it; the long forms still take them explicitly.
+
+### Storage
+
+Local source state lives in `ROOT.apkg-sources/`, beside the root as the
+object and archive stores are (`DH0:.apkg-sources` for a volume root):
+
+| File | Content |
+|---|---|
+| `settings` | Canonical JSON: `disabled` (names) and `system` (`channel`, `endpoint`, optional `name`, `package`). |
+| `s<16 hex>.idx` | The last verified signed snapshot of one source, in the [source profile](sources.md#local-file-framing-and-replacement) format. |
+| `s<16 hex>.at` | When it was fetched, its sequence, publisher day and snapshot digest. |
+
+The 16 hex digits begin the SHA-256 of the source name, so names stay within
+the 30 characters of FFS. Files are replaced atomically. Removing a source
+removes its files. Deleting the whole directory loses only convenience: all
+sources are enabled again, indexes are fetched on next use, and the system
+source must be chosen again.
 
 ## Atomic local publication
 

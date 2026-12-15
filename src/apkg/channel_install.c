@@ -78,11 +78,12 @@ apkg_status ak_plan_channels_install(apkg_ctx *ctx, const apkg_snapshot *s,
                                      size_t nchannels, size_t requested_channel,
                                      const apkg_digest *wanted,
                                      int recommendations,
+                                     int applications_only,
                                      const apkg_observer *observer,
                                      apkg_plan **out, apkg_error **error) {
     candidate pool[AK_CANDIDATES + 1];
     apkg_package *installed[128] = {0}, *chosen[AK_CANDIDATES + 1];
-    unsigned char *seen[AK_SOURCES] = {0}, used[AK_SOURCES] = {0};
+    unsigned char **seen = NULL, *used = NULL;
     ak_resolution resolution = {0};
     char *heads = NULL, *qualifications = NULL;
     size_t count = 0, checks = 0;
@@ -109,6 +110,12 @@ apkg_status ak_plan_channels_install(apkg_ctx *ctx, const apkg_snapshot *s,
                                                   : APKG_POLICY;
     if (s->nrows > 128)
         return APKG_LIMIT;
+    seen = calloc(nchannels, sizeof *seen);
+    used = calloc(nchannels, 1);
+    if (!seen || !used) {
+        code = APKG_NOMEM;
+        goto done;
+    }
     uint64_t requested;
     if (find_digest(channels[requested_channel], wanted, &requested)) {
         code = APKG_NOT_FOUND;
@@ -118,6 +125,13 @@ apkg_status ak_plan_channels_install(apkg_ctx *ctx, const apkg_snapshot *s,
                              observer, &pool[0].package, error);
     if (code)
         goto done;
+    if (applications_only && ak_package_system(pool[0].package)) {
+        code = ak_fail(error, APKG_POLICY,
+                       "this is a system package; an application source "
+                       "never supplies one",
+                       pool[0].package->name);
+        goto done;
+    }
     pool[0].channel = requested_channel;
     count = 1;
     for (size_t k = 0; k < nchannels; k++) {
@@ -195,6 +209,14 @@ apkg_status ak_plan_channels_install(apkg_ctx *ctx, const apkg_snapshot *s,
                                                    &pool[count].package, error);
                         if (code)
                             goto done;
+                        /* A listed application source never supplies a
+                         * system package, not even as a dependency. */
+                        if (applications_only &&
+                            ak_package_system(pool[count].package)) {
+                            apkg_package_free(pool[count].package);
+                            pool[count].package = NULL;
+                            continue;
+                        }
                         pool[count++].channel = k;
                     }
                 }
@@ -264,6 +286,15 @@ apkg_status ak_plan_channels_install(apkg_ctx *ctx, const apkg_snapshot *s,
             goto done;
         }
         used[from] = 1;
+        const char *origin;
+        int remote;
+        if (ak_channel_source(channels[from], &origin, &remote)) {
+            code = ak_fail(error, APKG_NETWORK,
+                           "a selected package's source cannot be reached; "
+                           "only its kept index was read",
+                           resolution.packages[i]->name);
+            goto done;
+        }
         apkg_package *actual = NULL;
         code = apkg_channel_fetch(ctx, channels[from], index, observer, &actual,
                                   error);
@@ -312,8 +343,10 @@ apkg_status ak_plan_channels_install(apkg_ctx *ctx, const apkg_snapshot *s,
 done:
     free(heads);
     free(qualifications);
-    for (size_t k = 0; k < AK_SOURCES; k++)
+    for (size_t k = 0; seen && k < nchannels; k++)
         free(seen[k]);
+    free(seen);
+    free(used);
     for (size_t i = 0; i < count; i++)
         apkg_package_free(pool[i].package);
     for (size_t i = 0; i < 128; i++)
@@ -331,5 +364,5 @@ apkg_status apkg_plan_channel_install(apkg_ctx *ctx, const apkg_snapshot *s,
                                       apkg_plan **out, apkg_error **error) {
     const apkg_channel *one[] = {channel};
     return ak_plan_channels_install(ctx, s, one, 1, 0, wanted, recommendations,
-                                    observer, out, error);
+                                    0, observer, out, error);
 }

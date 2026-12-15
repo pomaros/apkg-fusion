@@ -117,11 +117,38 @@ static int apkg_main(int argc, char **argv) {
             "current", "idle", "applied", "recovered"};
         int stage = !strcmp(argv[1], "system-stage");
         apkg_system_outcome outcome = APKG_SYSTEM_UNAVAILABLE;
+        /* The short forms take channel, package and endpoint from the
+         * root's system source (system-source). */
+        static char endpoint[AK_PATH], channel[33], package[128];
+        int defaults = stage ? argc == 4 : argc == 7;
+        static char *args[10];
+        if (defaults && argv[2][0]) {
+            if (ak_system_source(argv[2], endpoint, channel, package)) {
+                fprintf(stderr, "the root has no system source: %s\n",
+                        argv[2]);
+                return APKG_NOT_FOUND;
+            }
+            args[0] = argv[0];
+            args[1] = argv[1];
+            args[2] = argv[2];
+            args[3] = argv[3];
+            args[4] = channel;
+            args[5] = package;
+            if (stage)
+                args[6] = endpoint;
+            else {
+                args[6] = argv[4];
+                args[7] = argv[5];
+                args[8] = argv[6];
+            }
+            argc = stage ? 7 : 9;
+            argv = args;
+        }
         if ((stage && argc != 7) ||
             (!stage && (argc != 9 || strcmp(argv[6], "--policy") ||
                         strcmp(argv[8], "--yes")))) {
-            fputs("Usage: apkg system-stage ROOT WORK CHANNEL-ID NAME ENDPOINT\n"
-                  "       apkg system-boot ROOT WORK CHANNEL-ID NAME --policy FILE --yes\n",
+            fputs("Usage: apkg system-stage ROOT WORK [CHANNEL-ID NAME ENDPOINT]\n"
+                  "       apkg system-boot ROOT WORK [CHANNEL-ID NAME] --policy FILE --yes\n",
                   stderr);
             return APKG_INVALID;
         }
@@ -186,15 +213,19 @@ static int apkg_main(int argc, char **argv) {
             "[--takeover] [--confirm DIGEST]\nchannel-update ROOT ENDPOINT "
             "CHANNEL-ID NAME --policy FILE [--target TARGET] [--takeover] [--repair] "
             "[--yes | --confirm DIGEST]\nchannel-mirror ROOT ENDPOINT CHANNEL-ID "
-            "NAME DIRECTORY\nsystem-stage ROOT WORK CHANNEL-ID NAME ENDPOINT\n"
-            "system-boot ROOT WORK CHANNEL-ID NAME --policy FILE --yes\n"
+            "NAME DIRECTORY\nsystem-stage ROOT WORK [CHANNEL-ID NAME ENDPOINT]\n"
+            "system-boot ROOT WORK [CHANNEL-ID NAME] --policy FILE --yes\n"
             "channel-accept ROOT ENDPOINT "
             "CHANNEL-ID [--confirm DIGEST]\nself-update ROOT ENDPOINT "
             "CHANNEL-ID EXECUTABLE [--check] [--confirm DIGEST]\npolicy ROOT "
             "POLICY-FILE [--confirm DIGEST]\nsource-add ROOT NAME ENDPOINT "
             "CHANNEL-ID | source-remove ROOT NAME | source-install ROOT NAME "
-            "[--recommends] [--takeover], each [--confirm DIGEST]\nsource-list "
-            "ROOT\nprune ROOT\n--takeover lets a system package replace "
+            "[--recommends] [--takeover] | source-import ROOT FILE, each "
+            "[--confirm DIGEST]\nsource-list ROOT [--json] | source-enable|"
+            "source-disable ROOT NAME\nsource-refresh ROOT [NAME] [--json] | "
+            "source-search ROOT TEXT [--json]\nsystem-source ROOT [--json] | "
+            "system-source ROOT NAME|ENDPOINT CHANNEL-ID [--package NAME]\n"
+            "prune ROOT\n--takeover lets a system package replace "
             "unowned files in its way; the plan lists each one.\n--store DIR "
             "on any command keeps the root's objects and archives in DIR.\n");
         return argc == 2 && !strcmp(argv[1], "--help") ? APKG_OK : APKG_INVALID;
@@ -297,14 +328,64 @@ static int apkg_main(int argc, char **argv) {
         code = apkg_client_channel_update(&u, &r, &e);
         goto done;
     }
-    if (!strcmp(argv[1], "source-list")) {
+    if (!strcmp(argv[1], "source-list") ||
+        !strcmp(argv[1], "source-refresh") ||
+        !strcmp(argv[1], "source-search") ||
+        (!strcmp(argv[1], "system-source") &&
+         (argc == 3 || (argc == 4 && !strcmp(argv[3], "--json"))))) {
+        /* source-list ROOT | source-refresh ROOT [NAME] |
+         * source-search ROOT TEXT | system-source ROOT; each [--json].
+         * A refresh prints its report also when a source has no index. */
         char *list = NULL;
-        if (argc != 3)
+        int json = argc > 3 && !strcmp(argv[argc - 1], "--json");
+        int args = argc - json, refresh = !strcmp(argv[1], "source-refresh"),
+            search = !strcmp(argv[1], "source-search");
+        if (refresh ? args != 3 && args != 4 : args != 3 + search)
             return APKG_INVALID;
-        code = apkg_client_source_list(argv[2], &list, &e);
-        if (!code)
-            fputs(list, stdout);
+        code = refresh  ? apkg_client_source_refresh(
+                             argv[2], args == 4 ? argv[3] : NULL, json, NULL,
+                             &list, &e)
+               : search ? apkg_client_source_search(argv[2], argv[3], json,
+                                                    &list, &e)
+               : argv[1][1] == 'y'
+                   ? apkg_client_system_source_get(argv[2], json, &list, &e)
+                   : apkg_client_source_list_format(argv[2], json, &list, &e);
+        if (list)
+            printf(json ? "%s\n" : "%s", list);
         apkg_client_text_free(list);
+        goto done;
+    }
+    if (!strcmp(argv[1], "source-enable") ||
+        !strcmp(argv[1], "source-disable")) {
+        if (argc != 4)
+            return APKG_INVALID;
+        code = apkg_client_source_enable(argv[2], argv[3],
+                                         !strcmp(argv[1], "source-enable"),
+                                         &e);
+        goto done;
+    }
+    if (!strcmp(argv[1], "system-source")) {
+        /* system-source ROOT NAME | ROOT ENDPOINT CHANNEL-ID;
+         * then [--package NAME] */
+        const char *package = NULL;
+        int fixed = argc;
+        if (argc > 5 && !strcmp(argv[argc - 2], "--package")) {
+            package = argv[argc - 1];
+            fixed = argc - 2;
+        }
+        if (fixed != 4 && fixed != 5)
+            return APKG_INVALID;
+        code = apkg_client_system_source_set(
+            argv[2], argv[3], fixed == 5 ? argv[4] : NULL, package, &e);
+        goto done;
+    }
+    if (!strcmp(argv[1], "source-import")) {
+        /* source-import ROOT FILE [--confirm DIGEST] */
+        if (argc != 4 && !(argc == 6 && !strcmp(argv[4], "--confirm")))
+            return APKG_INVALID;
+        code = apkg_client_source_import(argv[2], argv[3], confirm,
+                                         argc == 6 ? argv[5] : NULL, NULL, &r,
+                                         &e);
         goto done;
     }
     if (!strcmp(argv[1], "source-add") || !strcmp(argv[1], "source-remove") ||
