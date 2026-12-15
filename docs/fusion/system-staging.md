@@ -99,7 +99,7 @@ code and `system=` line for each run.
 | Reset after commit before acknowledgement | The matching build reports `current` and clears the request without reinstalling. |
 | Missing request | A pending journal still requires recovery. A ready root with no request reports `idle`. |
 | Missing work volume, wrong policy, damaged required archive or changed request | Stop in rescue on any nonzero result. Preserve the journal and work drawer for diagnosis. |
-| Target resolves to the running AROS `SYS:` | Boot refuses before recovery or installation. Staging is allowed on the running system. |
+| Target resolves to the running AROS `SYS:` | Boot refuses before recovery or installation, with or without `ReplaceObject`. The engine refuses the same placement and its recovery outside the boot command too. Staging is allowed on the running system. |
 
 For a negative test, damage a copy of the mirrored archive **before the first
 apply** in a disposable VM. Expect a refusal, unchanged installed files and

@@ -162,8 +162,7 @@ same plan keep their staged and retained trees.
      once it is replaced), plus one allocation unit per file and directory,
      twice the size of the state record, and 256 KiB;
    - nothing holds what will be replaced or removed, and the root is not the
-     running system on a DOS without a one-step replacement: see
-     [objects in use](#objects-in-use).
+     running system: see [objects in use](#objects-in-use).
 
    Each refusal names the path or the bytes needed and available, and leaves
    the root READY with nothing written. A last cancellable `APPLY` event is
@@ -229,21 +228,33 @@ pending with the files placed so far in place. `apkg_recover` returns
 object is held, and finishes the transaction once it is free. A held directory
 of `rmdir` simply stays, as a directory that is not empty does.
 
-Passing these probes does not make the running system safe to update. Where a
-replacement is not one step, a file is absent under its name between two
-renames whether or not anybody holds it. A plan with a system record therefore
-refuses with `APKG_UNSUPPORTED` when its root is the `SYS:` of the running
-system and DOS has no `ReplaceObject` (the build has no declaration of it, or
-`dos.library` is older than 50.84). The test is the root itself: a root in a
-drawer of the system volume is not the running system. Where DOS has
-`ReplaceObject`, whether the handler implements it is known only when a
-replacement is tried, and that case is not refused.
+Passing these probes does not make the running system safe to update.
+System files are placed one by one after the decision, so the running system
+would load a mix of old and new files, and where a replacement is not one step
+a file is absent under its name between two renames whether or not anybody
+holds it. Whether the handler implements `ReplaceObject` is known only when a
+replacement is tried, and SFS and FFS do not. A plan with a system record
+therefore refuses with `APKG_UNSUPPORTED` and the root as the subject when its
+root is the `SYS:` of the running system, whether or not DOS has
+`ReplaceObject`: install, upgrade and repair alike, on the aside path and the
+one-step path alike. The test is the root itself: a root in a drawer of the
+system volume is not the running system. A plan with bundles only is not
+concerned.
+
+Recovery applies the same rule. A placement started from the updater's boot
+environment and interrupted leaves a pending root; if the machine is then
+started from that root, `apkg_recover` there returns `APKG_RECOVERY_REQUIRED`
+with an `APKG_UNSUPPORTED` error that names the root, and places nothing. The
+boot environment finishes it. Recovery of a transaction interrupted before the
+decision, or whose state is already published, places nothing and is not
+refused.
 
 A host has no such lock. Fault points of the test build stand for the answers:
 1304 and 1305 for a held object at the first and the second check, 1306 for a
-root that is the running system, 210 for an aside that cannot be deleted, 211
-for a file of `delete` that cannot be deleted; `pkg_fs_test_hold` makes the
-aside replacement itself fail at its last step.
+root that is the running system at execution and 1307 at recovery, 210 for an
+aside that cannot be deleted, 211 for a file of `delete` that cannot be
+deleted; `pkg_fs_test_hold` makes the aside replacement itself fail at its
+last step.
 
 Run on 2026-11-26 with a test build of the CLI that can arm a fault, a signed
 two-version package from a file channel and a second process holding a file
@@ -264,7 +275,8 @@ stops the same way; recovery with nothing held commits, and the root verifies
 with no aside or temporary file left. A replacement stopped between its two
 renames recovers too. On mainline x86_64 a plan for the root `SYS:` was
 refused as the running system. All of these builds take the aside path:
-`ReplaceObject` was not exercised.
+`ReplaceObject` was not exercised. These runs predate the refusal of the
+running system on a DOS with `ReplaceObject` and in recovery.
 
 ## Recovery
 
@@ -319,12 +331,12 @@ renames **the file does not exist under its name**. Recovery finishes such a
 replacement, but a program that opens the file in that window does not find
 it, and a system that boots from the volume in that state may not start.
 
-A system root on such a handler is therefore updated from another running
-system: the RAM image the updater boots, not the installed system it
-replaces. An interruption then costs only a second run of the updater, which
-recovers before it does anything else. Updating the system a machine is
-running from is not supported without `ReplaceObject`, and the engine
-[refuses it](#objects-in-use) where DOS does not have the call.
+A system root is therefore updated from another running system: the RAM image
+the updater boots, not the installed system it replaces. An interruption then
+costs only a second run of the updater, which recovers before it does anything
+else. Updating or recovering the system a machine is running from is not
+supported, with or without `ReplaceObject`, and the engine
+[refuses it](#objects-in-use).
 
 ## Events
 

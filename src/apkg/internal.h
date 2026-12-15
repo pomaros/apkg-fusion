@@ -251,9 +251,14 @@ apkg_status ak_objects_restore(apkg_ctx *, const ak_json *, int descriptor,
 apkg_status ak_pending_restore(apkg_ctx *, const char *endpoint,
                                const apkg_observer *, apkg_error **);
 apkg_status ak_place_ready(apkg_ctx *, const ak_json *plan, apkg_error **);
+/* Refuses with APKG_UNSUPPORTED when the plan places system files and the
+ * root is the SYS: of the running system, whether or not DOS replaces a file
+ * in one step. Nothing is changed. */
+apkg_status ak_place_offline(apkg_ctx *, const ak_json *plan, int point,
+                             apkg_error **);
 /* Refuses with APKG_BUSY and the path while a file or directory the plan
- * replaces or removes is held, and with APKG_UNSUPPORTED for the running
- * system where a replacement is not one step. Nothing is changed. */
+ * replaces or removes is held, and as ak_place_offline does for the running
+ * system. Nothing is changed. */
 apkg_status ak_place_busy(apkg_ctx *, const ak_json *plan, int point,
                           apkg_error **);
 /* journal: the transaction directory, where edits kept are recorded. */

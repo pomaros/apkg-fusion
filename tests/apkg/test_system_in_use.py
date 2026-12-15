@@ -7,7 +7,7 @@ after the decision. The engine therefore asks for every object it will replace
 or remove before the decision and refuses with BUSY and the path. A host has no
 such lock: fault points 1304 (before anything is written) and 1305 (last check
 before the decision) stand for a held object, 1306 for a root that is the
-running system, 210 and 211 and pkg_fs_test_hold for a holder that appears
+running system at execution and 1307 at recovery, 210 and 211 and pkg_fs_test_hold for a holder that appears
 after the decision."""
 import ctypes as C
 import os
@@ -17,7 +17,7 @@ from support import *
 from test_system_packages import (BASE, NEXT, COMMITTED, NEEDS_RECOVERY, RECOVERY, READY, PENDING,
                                   UNSUPPORTED, ErrorView, system_root, system, plan, apply, tree,
                                   root_state, leftovers, execute_error, folder)
-from test_operations import payload
+from test_operations import payload, op
 import test_system_packages as base
 
 BUSY = 7
@@ -91,35 +91,102 @@ class SystemInUse(unittest.TestCase):
             lib.apkg_plan_free(p)
             lib.apkg_close(c)
 
-    def test_the_running_system_is_refused_where_replacement_is_not_one_step(self):
-        with tempfile.TemporaryDirectory() as d:
-            root, c = system_root(d)
-            apply(self, c, system(BASE))
+    def running_plan(self, root, c, operation):
+        """A plan of the given operation for a root that already holds BASE."""
+        if operation == 'install':
+            code, p, subject = plan(c, system(BASE, name='aros-extra'))
+        elif operation == 'upgrade':
             code, p, subject = plan(c, system(NEXT, version='2.0'), 'upgrade')
-            self.assertEqual(code, 0, subject)
-            before = tree(root)
-            lib.apkg_test_fault(1306, 1)                        # this root is the running system
-            lib.pkg_fs_test_replace(1, 0)                       # a DOS without ReplaceObject
-            code, outcome, message, subject = execute_error(c, p)
-            self.assertEqual(code, UNSUPPORTED)
-            self.assertIn('running system', message)
-            self.assertEqual(root_state(c), READY)
-            self.assertEqual(tree(root), before)
-            clear()
-            self.assertEqual(run(c, p), (0, COMMITTED))
-            lib.apkg_plan_free(p)
-            lib.apkg_close(c)
+        else:
+            (root / 'C/Copy').write_text('damaged')
+            code, p = op(c, 'repair', 'aros-system')
+            subject = ''
+        self.assertEqual(code, 0, subject)
+        return p
 
-    @unittest.skipIf(os.environ.get('APKG_TEST_REPLACE_ASIDE'), 'the whole suite models a DOS without ReplaceObject')
-    def test_the_running_system_is_not_refused_where_replacement_is_one_step(self):
+    def test_the_running_system_is_refused_with_or_without_one_step_replacement(self):
+        # A handler may decline ReplaceObject where DOS has it, and even a
+        # one-step replacement leaves the running system with a mix of old
+        # and new files: the refusal does not depend on it.
+        for aside in (0, 1):
+            for operation in ('install', 'upgrade', 'repair'):
+                with self.subTest(aside=aside, operation=operation), tempfile.TemporaryDirectory() as d:
+                    root, c = system_root(d)
+                    if operation == 'install':
+                        apply(self, c, system([folder('Devs'), payload('Devs/x', 'x')], name='aros-other'))
+                    else:
+                        apply(self, c, system(BASE))
+                    p = self.running_plan(root, c, operation)
+                    before = tree(root)
+                    state = (root / '.apkg/state').read_bytes()
+                    lib.apkg_test_fault(1306, 1)                # this root is the running system
+                    lib.pkg_fs_test_replace(aside, 0)
+                    code, outcome, message, subject = execute_error(c, p)
+                    self.assertEqual(code, UNSUPPORTED)
+                    self.assertNotEqual(outcome, NEEDS_RECOVERY)
+                    self.assertIn('running system', message)
+                    self.assertIn('Nothing was written', message)
+                    self.assertEqual(subject, os.path.realpath(root))
+                    self.assertEqual(root_state(c), READY)
+                    self.assertEqual(tree(root), before)
+                    self.assertEqual((root / '.apkg/state').read_bytes(), state)
+                    self.assertEqual(leftovers(root), [])
+                    # From another running system the same plan goes through.
+                    clear()
+                    lib.pkg_fs_test_replace(aside, 0)
+                    self.assertEqual(run(c, p), (0, COMMITTED))
+                    clear()
+                    lib.apkg_plan_free(p)
+                    lib.apkg_close(c)
+
+    def test_a_first_install_on_the_running_system_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             root, c = system_root(d)
             code, p, subject = plan(c, system(BASE))
             self.assertEqual(code, 0, subject)
             lib.apkg_test_fault(1306, 1)
-            self.assertEqual(run(c, p), (0, COMMITTED))
+            code, outcome, message, subject = execute_error(c, p)
+            self.assertEqual((code, subject), (UNSUPPORTED, os.path.realpath(root)))
+            self.assertFalse((root / 'C').exists())
             lib.apkg_plan_free(p)
             lib.apkg_close(c)
+
+    def test_a_bundle_plan_on_the_running_system_is_not_concerned(self):
+        from test_operations import install
+        with tempfile.TemporaryDirectory() as d:
+            root, c = system_root(d)
+            lib.apkg_test_fault(1306, 1)
+            install(c, descriptor())                            # a bundle owns its folder only
+            self.assertTrue((root / 'demo').is_dir())
+            lib.apkg_close(c)
+
+    def test_recovery_on_the_running_system_is_refused(self):
+        # A placement started from the updater's boot environment and
+        # interrupted; the machine then started the half-placed system. That
+        # system does not finish the placement itself, with or without
+        # ReplaceObject; the boot environment does.
+        helper = base.SystemRecovery()
+        for aside in (0, 1):
+            with self.subTest(aside=aside), tempfile.TemporaryDirectory() as d:
+                root, c, p, a = helper.prepared(d)
+                helper.interrupted(root, c, p, a, lambda: (lib.pkg_fs_test_replace(aside, 0),
+                                                           lib.apkg_test_fault_after(203, 2, 0)))
+                self.assertEqual(root_state(c), PENDING)
+                before = tree(root)
+                lib.apkg_test_fault(1307, 1)                    # now the running system
+                lib.pkg_fs_test_replace(aside, 0)
+                code, outcome, error, subject = recover_error(c)
+                self.assertEqual((code, outcome, error, subject), (RECOVERY, NEEDS_RECOVERY, UNSUPPORTED, os.path.realpath(root)))
+                self.assertEqual(root_state(c), PENDING)
+                self.assertEqual(tree(root), before)            # nothing more was placed
+                clear()
+                lib.pkg_fs_test_replace(aside, 0)
+                self.assertEqual(recover(c), (0, COMMITTED))
+                self.assertEqual(tree(root), base.EXPECTED)
+                clear()
+                lib.apkg_approval_free(a)
+                lib.apkg_plan_free(p)
+                lib.apkg_close(c)
 
     def test_a_holder_after_the_decision_leaves_a_pending_root_that_recovers(self):
         # The old file was opened after the last check: on the aside path the

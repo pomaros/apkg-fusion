@@ -1220,6 +1220,29 @@ done:
     free(scratch);
     return code;
 }
+/* The running system is never the root of a system placement: its files are
+ * replaced one by one, so programs and the next boot could meet a mix of old
+ * and new files, and a replacement through the aside leaves a file absent
+ * under its name for a moment. A handler may decline ReplaceObject even where
+ * DOS offers it, so the refusal does not depend on it. A plan without system
+ * files is not concerned. */
+apkg_status ak_place_offline(apkg_ctx *c, const ak_json *plan, int point,
+                             apkg_error **e) {
+    ak_installed next;
+    int system;
+    if (plan_arrays(plan, &system, &next))
+        return APKG_INVALID;
+    if (system < 0 || plan->tokens[system].next == (size_t)system + 1)
+        return APKG_OK;
+    if (!ak_running_system(c->root) && !ak_fault(point))
+        return APKG_OK;
+    return refuse(e, APKG_UNSUPPORTED,
+                  "this root is the running system; its system files are "
+                  "placed one by one, so update it from another running "
+                  "system, such as the updater's boot environment. Nothing "
+                  "was written",
+                  c->root);
+}
 static const char *const held_lists[] = {"overwrite", "taken", "write",
                                          "delete",    "clear", "rmdir"};
 /* Whether something holds what the plan is about to replace or remove. DOS
@@ -1231,9 +1254,12 @@ static const char *const held_lists[] = {"overwrite", "taken", "write",
  * afterwards; placement then stops with APKG_BUSY and recovery finishes once
  * the object is free.
  *
- * Passing these probes does not make the running system safe to update:
- * where a replacement is not one step a file is absent under its name between
- * two renames, so the SYS: the system runs from is refused outright. */
+ * Passing these probes does not make the running system safe to update.
+ * System files are placed one by one after the decision, so the running
+ * system would load a mix of old and new files, and where a replacement is
+ * not one step a file is absent under its name between two renames. Whether
+ * the handler replaces in one step is known only when it is tried, so the SYS:
+ * the system runs from is refused outright, with or without ReplaceObject. */
 apkg_status ak_place_busy(apkg_ctx *c, const ak_json *plan, int point,
                           apkg_error **e) {
     ak_installed next;
@@ -1246,15 +1272,9 @@ apkg_status ak_place_busy(apkg_ctx *c, const ak_json *plan, int point,
         code = APKG_INVALID;
     if (code || system < 0 || plan->tokens[system].next == (size_t)system + 1)
         goto done;
-    if (!pkg_fs_replace_one_step() &&
-        (ak_running_system(c->root) || ak_fault(1306))) {
-        code = refuse(e, APKG_UNSUPPORTED,
-                      "this root is the running system, and a file replaced "
-                      "here is absent under its name for a moment; update it "
-                      "from another running system",
-                      c->root);
+    code = ak_place_offline(c, plan, 1306, e);
+    if (code)
         goto done;
-    }
     for (size_t r = (size_t)system + 1; r < plan->tokens[system].next && !code;
          r = plan->tokens[r].next)
         for (size_t k = 0; k < sizeof held_lists / sizeof *held_lists && !code;

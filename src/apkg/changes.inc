@@ -256,6 +256,10 @@ static apkg_status recover_changes_locked(apkg_ctx *c, apkg_result *r,
              * file that already holds its signed bytes is done. */
             uint64_t sequence = 0;
             ak_place_progress placing = {o, r, &sequence, APKG_PHASE_RECOVER};
+            /* Started from another system and interrupted: the system
+             * booted from the half-placed root does not finish it itself. */
+            if (ak_place_offline(c, plan, 1307, e))
+                goto done;
             if (ak_place_apply(c, plan, old, on, txn, o ? &placing : NULL,
                                e) ||
                 state_publish(state, txn, change_limit(c)))
