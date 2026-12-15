@@ -1,0 +1,20 @@
+Remove
+Root folder: SYS:Packages
+Approved plan: 93a05b60eb496773fbdb8d32d3dc68df4567073ed2e864cfc91eb3b94ca78c37
+
+Selected: provider 1.2 revision 3
+Publisher: abababababababababababababababab
+Target: x86_64-aros-v11-native
+Signature: verified, authorized key 03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8
+
+Review/runtime qualification: no independent qualification asserted
+
+Package folder: app
+Remove app/Drawer (directory, mode 493)
+Remove app/Drawer/.hidden; 6 bytes, mode 420, SHA-256 e564b4081d7a9ea4b00dada53bdae70c99b87b6fce869f0c3dd4d2bfa1e53e1c
+Remove app/Drawer/Empty (directory, mode 493)
+Remove app/Drawer/Package.arospkg.toml; 232 bytes, mode 420, SHA-256 d463b36fafb48c638c5a73ca45f2a505b7ecdae110b5c980acf0676bd3a1c6e0
+Remove app/Drawer/program; 3 bytes, mode 420, SHA-256 a172cedcae47474b615c54d510a5d84a8dea3032e958587430b413538be3f333; Amiga protection "66", uid "42", gid "123", comment [café], extensions (hex) [{"key":"636f6c6f7572","value":"726564"}]
+
+Commit .apkg/state at generation 5
+

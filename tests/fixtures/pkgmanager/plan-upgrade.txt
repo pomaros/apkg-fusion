@@ -1,0 +1,30 @@
+Resolve/install
+Root folder: SYS:Packages
+Approved plan: 56b95bbfd992ba96821d67a0bdf05d87b24835c183011282814da412773f4caf
+
+Channel: cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
+Channel signing key: 712651f450ba05b63898b99ef5f7ba45632e8e2527f7f715cd671ec4024cc51e
+Snapshot SHA-256: 3fab0b182fe6b1fcbc523cfc054e2911f90a33e3acd246a7455efc5aa5bfcb1d
+Record replay floor at commit: 2
+
+Selected: provider 1.2 revision 3
+Publisher: abababababababababababababababab
+Target: x86_64-aros-v11-native
+Signature: verified, authorized key 03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8
+
+Selected: app 2.0 revision 3
+Publisher: abababababababababababababababab
+Target: x86_64-aros-v11-native
+Signature: verified, authorized key 03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8
+
+Review/runtime qualification: no independent qualification asserted
+
+Package folder: app
+Preserve app/Drawer (directory, mode 493)
+Preserve app/Drawer/.hidden; 6 bytes, mode 420, SHA-256 e564b4081d7a9ea4b00dada53bdae70c99b87b6fce869f0c3dd4d2bfa1e53e1c
+Preserve app/Drawer/Empty (directory, mode 493)
+Replace app/Drawer/Package.arospkg.toml; 232 bytes, mode 420, SHA-256 f762db88f9bc25e2b7b85b01247ae3d7eb0122a3c40e26218a6b4456538357a2
+Replace app/Drawer/program; 14 bytes, mode 420, SHA-256 b763ca4eb6ddc1c1f2cbf881fa6e92bd76d974bb28d0b96d5a6b3a9b4109cb69; Amiga protection "66", uid "42", gid "123", comment [café], extensions (hex) [{"key":"636f6c6f7572","value":"726564"}]
+
+Commit .apkg/state at generation 5
+

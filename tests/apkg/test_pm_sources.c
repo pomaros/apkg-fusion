@@ -160,6 +160,41 @@ static void test_catalogue(void)
     assert(pm_state_text("conflict")[0] && !pm_state_text("unknown-word")[0]);
 }
 
+/* An installed system package with another version offered waits for a
+   restart; one at the offered version is simply installed. */
+static void test_restart_and_details(void)
+{
+    pm_apps a;
+    pm_details d;
+    const pm_offer *o;
+    assert(pm_apps_build(search_json, "aros-base\t20261208\t\t\n", &a) == 0);
+    assert(!strcmp(a.v[1].name, "aros-base") && a.v[1].action == PM_ACT_RESTART && a.restarts == 1 && a.updates == 1);
+    assert(!strcmp(pm_action_label(PM_ACT_RESTART), "Needs restart"));
+    pm_apps_free(&a);
+    assert(pm_apps_build(search_json, "aros-base\t20261213\t\t\n", &a) == 0);
+    assert(a.v[1].action == PM_ACT_INSTALLED && a.restarts == 0);
+    pm_apps_free(&a);
+    assert(pm_details_parse("{\"name\":\"client\",\"offers\":["
+        "{\"app_first_added\":null,\"archive_bytes\":\"1200\",\"authority\":\"abab\",\"category\":null,\"chosen\":false,"
+        "\"first_added\":null,\"license\":null,\"repository\":null,\"revision\":\"3\",\"signature\":\"valid\","
+        "\"source\":\"main\",\"summary\":null,\"system\":false,\"target\":\"x86_64-aros-v1-native\","
+        "\"target_matches\":true,\"trust\":\"accepted\",\"version\":\"1.2\"},"
+        "{\"app_first_added\":\"2026-11-16\",\"archive_bytes\":\"3565158\",\"authority\":\"abab\",\"category\":\"util\","
+        "\"chosen\":true,\"first_added\":\"2026-11-20\",\"license\":\"MIT\",\"repository\":\"https://example.org/r\","
+        "\"revision\":\"4\",\"signature\":\"valid\",\"source\":\"AROS Packages\",\"summary\":\"Client\",\"system\":false,"
+        "\"target\":\"x86_64-aros-v1-native\",\"target_matches\":true,\"trust\":\"accepted\",\"version\":\"2.0\"}],"
+        "\"state\":\"upgrade\"}", &d) == 0);
+    assert(d.n == 2 && !strcmp(d.name, "client") && !strcmp(d.state, "upgrade"));
+    assert(!d.v[0].license[0] && d.v[0].archive_bytes == 1200 && !d.v[0].chosen);
+    o = pm_details_chosen(&d);
+    assert(o && !strcmp(o->source, "AROS Packages") && !strcmp(o->version, "2.0") && o->revision == 4);
+    assert(o->archive_bytes == 3565158 && !strcmp(o->license, "MIT") && !strcmp(o->repository, "https://example.org/r"));
+    assert(!strcmp(o->signature, "valid") && !strcmp(o->trust, "accepted") && o->target_matches && !o->system);
+    assert(!strcmp(o->app_first_added, "2026-11-16"));
+    assert(pm_details_parse("{\"results\":[]}", &d) == -1 && d.n == 0);
+    assert(pm_details_parse(NULL, &d) == -1);
+}
+
 int main(void)
 {
     test_parse();
@@ -167,6 +202,7 @@ int main(void)
     test_check_add();
     test_system();
     test_catalogue();
+    test_restart_and_details();
     puts("pm_sources: OK");
     return 0;
 }

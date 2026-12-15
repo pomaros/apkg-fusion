@@ -1,0 +1,26 @@
+Resolve/install
+Root folder: SYS:
+Approved plan: 1111111111111111111111111111111111111111111111111111111111111111
+
+Channel: cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
+Channel signing key: 712651f450ba05b63898b99ef5f7ba45632e8e2527f7f715cd671ec4024cc51e
+Snapshot SHA-256: 3fab0b182fe6b1fcbc523cfc054e2911f90a33e3acd246a7455efc5aa5bfcb1d
+Record replay floor at commit: 2
+
+System requirements, observed on this machine at planning:
+  aros-base needs library exec.library version 51: satisfied (exec.library 51.4)
+  aros-base needs library zune.library: missing (not found in LIBS:)
+
+Selected: aros-base 2.0 revision 1
+Publisher: abababababababababababababababab
+Target: x86_64-aros-v1-native
+Signature: verified, authorized key 03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8
+
+Review/runtime qualification: no independent qualification asserted
+
+System package: aros-base (upgrade)
+Files are placed one by one in the root itself; no previous copy is kept and the change cannot be rolled back.
+Takeover of existing unowned files: not requested
+Bytes to write: 2048
+
+Commit .apkg/state at generation 7

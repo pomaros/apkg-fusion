@@ -209,6 +209,7 @@ int pm_system_index(const pm_sources *s, const pm_system_source *sys)
 
 pm_action pm_action_for(const char *state, int installed)
 {
+    if (!strcmp(state, "system")) return installed ? PM_ACT_INSTALLED : PM_ACT_NONE;
     if (!strcmp(state, "install")) return installed ? PM_ACT_INSTALLED : PM_ACT_INSTALL;
     if (!strcmp(state, "upgrade")) return PM_ACT_UPDATE;
     if (!strcmp(state, "current") || !strcmp(state, "older")) return PM_ACT_INSTALLED;
@@ -217,7 +218,8 @@ pm_action pm_action_for(const char *state, int installed)
 
 const char *pm_action_label(pm_action a)
 {
-    return a == PM_ACT_INSTALL ? "Install" : a == PM_ACT_UPDATE ? "Update" : a == PM_ACT_INSTALLED ? "Installed" : "";
+    return a == PM_ACT_INSTALL ? "Install" : a == PM_ACT_UPDATE ? "Update" : a == PM_ACT_INSTALLED ? "Installed"
+         : a == PM_ACT_RESTART ? "Needs restart" : "";
 }
 
 const char *pm_state_text(const char *state)
@@ -230,7 +232,9 @@ const char *pm_state_text(const char *state)
         return "The sources offer it from another publisher than the installed one; it is not replaced.";
     if (!strcmp(state, "conflict"))
         return "The sources disagree about it (two publishers, or versions that cannot be compared); nothing is chosen.";
-    if (!strcmp(state, "system")) return "A system package: it is updated through System Updates, not here.";
+    if (!strcmp(state, "system"))
+        return "A system package: it is never changed while AROS runs from it. Its updates are applied at a "
+               "restart, from the update boot environment (Settings > Preferences > System Updates).";
     if (!strcmp(state, "unavailable")) return "No source offers a build for this system.";
     return "";
 }
@@ -350,9 +354,15 @@ int pm_apps_build(const char *json, const char *installed, pm_apps *out)
         if (*p) p++;
     }
     for (i = 0; i < out->n; i++) {
-        out->v[i].action = out->v[i].source[0] || out->v[i].installed
-                           ? pm_action_for(out->v[i].state, out->v[i].installed) : PM_ACT_NONE;
-        if (out->v[i].action == PM_ACT_UPDATE) out->updates++;
+        pm_app *a = &out->v[i];
+        a->action = a->source[0] || a->installed ? pm_action_for(a->state, a->installed) : PM_ACT_NONE;
+        /* A system package the sources offer in another version than the
+           installed one: an update that waits for a restart. */
+        if (!strcmp(a->state, "system") && a->installed && a->installed_version[0] && a->version[0]
+            && strcmp(a->version, a->installed_version))
+            a->action = PM_ACT_RESTART;
+        if (a->action == PM_ACT_UPDATE) out->updates++;
+        if (a->action == PM_ACT_RESTART) out->restarts++;
     }
     qsort(out->v, (size_t)out->n, sizeof *out->v, by_name);
     return 0;
@@ -362,4 +372,53 @@ void pm_apps_free(pm_apps *a)
 {
     free(a->v);
     memset(a, 0, sizeof *a);
+}
+
+/* ---------------------------------------------------------------- details */
+
+int pm_details_parse(const char *json, pm_details *out)
+{
+    js_tok *t = NULL;
+    int nt, offers, i, e;
+    memset(out, 0, sizeof *out);
+    if (!json || !json[0]) return -1;
+    nt = js_parse_alloc(json, strlen(json), &t, PKG_JSON_MAXTOK);
+    if (nt <= 0 || t[0].type != JS_OBJ || (offers = js_member(json, t, nt, 0, "offers")) < 0 || t[offers].type != JS_ARR) {
+        free(t);
+        return -1;
+    }
+    jcopy(json, t, nt, 0, "name", out->name, sizeof out->name);
+    jcopy(json, t, nt, 0, "state", out->state, sizeof out->state);
+    for (i = 0; out->n < PM_DETAILS_MAX && (e = js_elem(t, nt, offers, i)) >= 0; i++) {
+        pm_offer *o = &out->v[out->n];
+        char num[32], flag[8];
+        if (t[e].type != JS_OBJ) continue;
+        jcopy(json, t, nt, e, "source", o->source, sizeof o->source);
+        jcopy(json, t, nt, e, "version", o->version, sizeof o->version);
+        jcopy(json, t, nt, e, "authority", o->authority, sizeof o->authority);
+        jcopy(json, t, nt, e, "target", o->target, sizeof o->target);
+        jcopy(json, t, nt, e, "signature", o->signature, sizeof o->signature);
+        jcopy(json, t, nt, e, "trust", o->trust, sizeof o->trust);
+        jcopy(json, t, nt, e, "license", o->license, sizeof o->license);
+        jcopy(json, t, nt, e, "repository", o->repository, sizeof o->repository);
+        jcopy(json, t, nt, e, "summary", o->summary, sizeof o->summary);
+        jcopy(json, t, nt, e, "category", o->category, sizeof o->category);
+        jcopy(json, t, nt, e, "first_added", o->first_added, sizeof o->first_added);
+        jcopy(json, t, nt, e, "app_first_added", o->app_first_added, sizeof o->app_first_added);
+        jcopy(json, t, nt, e, "revision", num, sizeof num); o->revision = strtoull(num, NULL, 10);
+        jcopy(json, t, nt, e, "archive_bytes", num, sizeof num); o->archive_bytes = strtoull(num, NULL, 10);
+        jcopy(json, t, nt, e, "chosen", flag, sizeof flag); o->chosen = !strcmp(flag, "true");
+        jcopy(json, t, nt, e, "system", flag, sizeof flag); o->system = !strcmp(flag, "true");
+        jcopy(json, t, nt, e, "target_matches", flag, sizeof flag); o->target_matches = !strcmp(flag, "true");
+        out->n++;
+    }
+    free(t);
+    return 0;
+}
+
+const pm_offer *pm_details_chosen(const pm_details *d)
+{
+    int i;
+    for (i = 0; d && i < d->n; i++) if (d->v[i].chosen) return &d->v[i];
+    return NULL;
 }

@@ -72,8 +72,10 @@ int pm_system_index(const pm_sources *s, const pm_system_source *sys);
 
 /* ------------------------------------------------------------- catalogue */
 
-/* What the row's button does. */
-typedef enum { PM_ACT_NONE = 0, PM_ACT_INSTALL, PM_ACT_UPDATE, PM_ACT_INSTALLED } pm_action;
+/* What the row's button does. PM_ACT_RESTART: an installed system package
+   that the sources offer in another version; it is never changed while AROS
+   runs from it, so the row says it needs a restart instead of offering it. */
+typedef enum { PM_ACT_NONE = 0, PM_ACT_INSTALL, PM_ACT_UPDATE, PM_ACT_INSTALLED, PM_ACT_RESTART } pm_action;
 
 typedef struct {
     char name[256];
@@ -88,12 +90,18 @@ typedef struct {
     int  installed;
     char installed_version[96];
     pm_action action;
+    /* From the presentation layer (pm_present.h), set by the window: the
+       day the row became news, 1 new application / 2 new version / 0
+       none, and its place in "New and updated" (0: not listed). */
+    char news_day[11];
+    int  news_kind, news_rank;
 } pm_app;
 
 typedef struct {
     int     n;
     pm_app *v;                      /* malloc'd; pm_apps_free */
     int     updates;                /* rows with PM_ACT_UPDATE */
+    int     restarts;               /* rows with PM_ACT_RESTART */
 } pm_apps;
 
 /* One row per name from the search answer (JSON, apkg_client_source_search
@@ -110,4 +118,27 @@ const char *pm_action_label(pm_action);
 int  pm_app_matches(const pm_app *, const char *term);
 /* One line for the details pane on what the state word means. */
 const char *pm_state_text(const char *state);
+
+/* ---------------------------------------------------------------- details */
+
+/* What the engine's kept indexes say about one name
+   (apkg_client_source_details): each build offered, in source order. */
+#define PM_DETAILS_MAX 8
+typedef struct {
+    char source[PM_SOURCE_NAME], version[96], authority[128], target[64];
+    char signature[12], trust[12];  /* valid/invalid/absent/unknown, accepted/rejected/unknown */
+    char license[160], repository[256], summary[200], category[64];
+    char first_added[11], app_first_added[11];
+    unsigned long long revision, archive_bytes;
+    int chosen, system, target_matches;
+} pm_offer;
+typedef struct {
+    char name[256], state[24];
+    int n;
+    pm_offer v[PM_DETAILS_MAX];
+} pm_details;
+/* 0, or -1 when the JSON is not that answer (out is then empty). */
+int pm_details_parse(const char *json, pm_details *out);
+/* The offer search chose, or NULL. */
+const pm_offer *pm_details_chosen(const pm_details *);
 #endif

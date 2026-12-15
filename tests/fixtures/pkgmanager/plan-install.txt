@@ -1,0 +1,42 @@
+Resolve/install
+Root folder: SYS:Packages
+Approved plan: d7417c5233b3a2bec0aa43054aaf7eacc75970260ca1c60e99fff7558c2ea298
+
+Channel: efefefefefefefefefefefefefefefef
+Channel signing key: 712651f450ba05b63898b99ef5f7ba45632e8e2527f7f715cd671ec4024cc51e
+Snapshot SHA-256: db2b297e9bac79c319c4e679d921ced42b8b3830a7aba839452336a793f9e761
+Record replay floor at commit: 1
+
+Channel: cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
+Channel signing key: 712651f450ba05b63898b99ef5f7ba45632e8e2527f7f715cd671ec4024cc51e
+Snapshot SHA-256: c3c7bfea56cc17edaf847472d0b384a4db08cb63f01e3895539298ccc1981033
+Record replay floor at commit: 1
+
+Selected: app 1.0 revision 3
+Publisher: abababababababababababababababab
+Target: x86_64-aros-v11-native
+Signature: verified, authorized key 03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8
+
+Selected: provider 1.2 revision 3
+Publisher: abababababababababababababababab
+Target: x86_64-aros-v11-native
+Signature: verified, authorized key 03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8
+
+Review/runtime qualification: no independent qualification asserted
+
+Package folder: app
+Create app/Drawer (directory, mode 493)
+Create app/Drawer/.hidden; 6 bytes, mode 420, SHA-256 e564b4081d7a9ea4b00dada53bdae70c99b87b6fce869f0c3dd4d2bfa1e53e1c
+Create app/Drawer/Empty (directory, mode 493)
+Create app/Drawer/Package.arospkg.toml; 232 bytes, mode 420, SHA-256 d463b36fafb48c638c5a73ca45f2a505b7ecdae110b5c980acf0676bd3a1c6e0
+Create app/Drawer/program; 3 bytes, mode 420, SHA-256 a172cedcae47474b615c54d510a5d84a8dea3032e958587430b413538be3f333; Amiga protection "66", uid "42", gid "123", comment [café], extensions (hex) [{"key":"636f6c6f7572","value":"726564"}]
+
+Package folder: provider
+Create provider/Drawer (directory, mode 493)
+Create provider/Drawer/.hidden; 6 bytes, mode 420, SHA-256 e564b4081d7a9ea4b00dada53bdae70c99b87b6fce869f0c3dd4d2bfa1e53e1c
+Create provider/Drawer/Empty (directory, mode 493)
+Create provider/Drawer/Package.arospkg.toml; 220 bytes, mode 420, SHA-256 544d28604e6b645a65382e50904c1e774fb1014b92ac0379cdcdf6ef881ea629
+Create provider/Drawer/program; 8 bytes, mode 420, SHA-256 5c4c1964340aca5b65393bbe9d3249cdd71be26665b3320ad694f034f2743283; Amiga protection "66", uid "42", gid "123", comment [café], extensions (hex) [{"key":"636f6c6f7572","value":"726564"}]
+
+Commit .apkg/state at generation 4
+
