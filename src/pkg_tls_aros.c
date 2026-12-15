@@ -57,7 +57,10 @@ static int ready;                       /* conf, cas and drbg are set up */
 
 /* ---- what Mbed TLS asks of the system ----------------------------------- */
 
-/* MBEDTLS_ENTROPY_HARDWARE_ALT: the one entropy source. */
+#ifndef PKG_ENTROPY_JENT
+/* MBEDTLS_ENTROPY_HARDWARE_ALT: the one entropy source. A system without
+ * getentropy() (ABIv11, i386) builds with PKG_ENTROPY_JENT and takes this
+ * hook from the jitterentropy collector instead (tls/entropy_jent.c). */
 int mbedtls_hardware_poll(void *data, unsigned char *out, size_t len, size_t *olen)
 {
     size_t at = 0;
@@ -71,6 +74,7 @@ int mbedtls_hardware_poll(void *data, unsigned char *out, size_t len, size_t *ol
     *olen = len;
     return 0;
 }
+#endif
 
 /* MBEDTLS_PLATFORM_MS_TIME_ALT: only differences are used, for timeouts
  * Pkg does not set; seconds are enough. */
