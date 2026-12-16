@@ -4,6 +4,9 @@
  * A distribution supplies a trusted boot environment and a private work
  * directory. Pending requests one build. Only the root journal determines
  * whether a transaction needs recovery. */
+#ifdef __AROS__
+#define _GNU_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include "apkg_client.h"
 #include "internal.h"
