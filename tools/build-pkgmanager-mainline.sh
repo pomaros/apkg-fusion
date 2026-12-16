@@ -13,6 +13,8 @@
 #                 (struct Process changed then)
 #   AROS_CC, AROS_AR  another compiler and archiver instead, for instance
 #                 the Pi's aarch64-aros-clang and aarch64-aros-ar
+#   AROS_OBJCOPY  the objcopy that strips debug information (default: beside
+#                 the archiver)
 #   AROS_ABI      v1 (default), or v11 for a compile and link check
 #   OUT           output directory (default build-aros/x86_64-aros-v1)
 #
@@ -95,4 +97,9 @@ rm -f "$out/libmbedtls.a"; "$ar" rcs "$out/libmbedtls.a" "$out"/mbedtls/*.o
     $sources src/pkg_tls_aros.c "$out/pkg_cabundle.c" ${jent:-$entropy} "$out/libmbedtls.a" "$sdk/lib/libz.static.a" -L"$sdk/lib" -lpthread -o "$out/PkgManager" \
     2> "$out/PkgManager.log" || { cat "$out/PkgManager.log" >&2; exit 1; }
 cat "$out/PkgManager.log" >&2
+# Without debug information: it names the build machine's directories (the
+# toolchain's own libgcc has them too), which do not belong in a system.
+objcopy=${AROS_OBJCOPY:-${ar%ar}objcopy}
+"$objcopy" --strip-debug "$out/apkg"
+"$objcopy" --strip-debug "$out/PkgManager"
 ls -l "$out/apkg" "$out/PkgManager"
