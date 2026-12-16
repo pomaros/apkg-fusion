@@ -32,6 +32,14 @@ apkg_status apkg_client_fetch(const char *url, const char *output,
 typedef int (*apkg_unpack_fn)(const char *archive, const char *directory,
                               char why[160]);
 apkg_status apkg_client_unpacker(apkg_unpack_fn);
+/* Optional signed ZIP transport. Register once before using the engine.
+ * The visitor consumes each member sequentially with exact-size reads.
+ * The engine owns signature, manifest and payload verification. */
+typedef int (*apkg_zip_read_fn)(void *, unsigned char *, size_t);
+typedef int (*apkg_zip_visitor)(void *, const char *, unsigned, unsigned,
+                                apkg_zip_read_fn, void *);
+typedef int (*apkg_zip_reader)(int, unsigned, apkg_zip_visitor, void *);
+void apkg_client_zip_reader(apkg_zip_reader);
 /* Compare a source-install proposal across earlier commits in one batch.
  * Require the exact plan on the original snapshot. After a successful item,
  * require its predicted after digest as the next before digest, and the same
@@ -52,7 +60,7 @@ apkg_status apkg_client_store(const char *directory);
  * default. At least 16 MiB. The largest record held at once (descriptor,
  * root state, plan) is an eighth of it, at most 16 MiB. */
 apkg_status apkg_client_memory(uint64_t bytes);
-/* Local signed folder (descriptor.json/signature.json) or PKG/1 archive.
+/* Local signed folder (descriptor.json/signature.json) or signed PKG/1 or ZIP archive.
  * Explicit archive imports may populate a sibling verified-object store.
  * No shell, no network and no implicit initialization/trust expansion. */
 apkg_status apkg_client_install(const char *root, const char *package_dir,

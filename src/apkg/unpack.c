@@ -8,6 +8,7 @@
  * LHA archive in memory. Linked by the programs that set the reader (the
  * apkg command, PkgManager) with zlib; the engine itself does not need it. */
 #include "apkg_client.h"
+#include "../../components/arospkg/src/libpkg/zip.h"
 #include "../../components/arospkg/src/libpkg/arc.h"
 #include <stdio.h>
 
@@ -26,4 +27,10 @@ int ak_unpack_author_archive(const char *archive, const char *directory,
         return -1;
     }
     return 0;
+}
+
+void ak_register_archive_readers(void);
+void ak_register_archive_readers(void) {
+    apkg_client_unpacker(ak_unpack_author_archive);
+    apkg_client_zip_reader(zip_visit_signed);
 }

@@ -260,3 +260,141 @@ out:
     fclose(f);
     return rc;
 }
+
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 John Knipper
+ *
+ * Ordered ZIP32 profile for signed packages. The caller consumes a member
+ * directly into its verified object store. No archive name becomes an OS
+ * path. A single open file supplies both headers and all payload bytes. */
+#include <unistd.h>
+#include <errno.h>
+
+typedef struct {
+    int fd, deflated, finished;
+    unsigned compressed, remaining;
+    unsigned long crc;
+    unsigned char input[CHUNK];
+    z_stream z;
+} zip_input;
+
+static int read_exact(int fd, void *data, size_t n)
+{
+    unsigned char *p = data;
+    while (n) {
+        ssize_t got = read(fd, p, n);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) return -1;
+        p += got;
+        n -= (size_t)got;
+    }
+    return 0;
+}
+
+/* Return exactly n bytes. Even when the last output buffer fills exactly,
+ * finish the stream and reject excess or unused compressed bytes. */
+static int read_part(void *opaque, unsigned char *out, size_t n)
+{
+    zip_input *s = opaque;
+    unsigned char extra;
+    if (n > s->remaining || n > 0x7fffffffu) return -1;
+    s->remaining -= (unsigned)n;
+    if (!s->deflated) {
+        if (read_exact(s->fd, out, n)) return -1;
+    } else {
+        z_stream *z = &s->z;
+        z->next_out = out;
+        z->avail_out = (uInt)n;
+        while (z->avail_out || (!s->remaining && !s->finished)) {
+            int end_check = !z->avail_out;
+            int rc;
+            if (s->finished) return -1;
+            if (!z->avail_in && s->compressed) {
+                unsigned take = s->compressed > CHUNK ? CHUNK : s->compressed;
+                if (read_exact(s->fd, s->input, take)) return -1;
+                z->next_in = s->input;
+                z->avail_in = take;
+                s->compressed -= take;
+            }
+            if (end_check) { z->next_out = &extra; z->avail_out = 1; }
+            rc = inflate(z, Z_NO_FLUSH);
+            if (end_check) {
+                if (!z->avail_out) return -1;
+                z->avail_out = 0;
+            }
+            if (rc == Z_STREAM_END) {
+                if (z->avail_out || s->remaining || s->compressed || z->avail_in) return -1;
+                s->finished = 1;
+            } else if (rc != Z_OK) return -1;
+        }
+    }
+    if (n) s->crc = crc32(s->crc, out, (uInt)n);
+    return 0;
+}
+
+int zip_visit_signed(int fd, unsigned size, zip_visitor visit, void *user)
+{
+    unsigned char end[22], cd[46], local[30];
+    char name[1025], other[1025];
+    unsigned count, cd_at, payload = 0, total = 0, k;
+    zip_input *s;
+    int result = -1;
+    if (size < 22 || size > 0x7fffffffu ||
+        lseek(fd, size - 22, SEEK_SET) < 0 || read_exact(fd, end, sizeof end) ||
+        rd32(end) != 0x06054b50 || rd32(end + 4) || rd16(end + 20)) return -1;
+    count = rd16(end + 10);
+    cd_at = rd32(end + 16);
+    if (count < 2 || count == 65535 || rd16(end + 8) != count ||
+        cd_at > size - 22 || rd32(end + 12) != size - 22 - cd_at) return -1;
+    const unsigned limit = cd_at;
+    s = calloc(1, sizeof *s);
+    if (!s) return -1;
+    s->fd = fd;
+    for (k = 0; k < count; ++k) {
+        unsigned n, method, bytes, packed, kind;
+        int ok;
+        if (size - 22 - cd_at < sizeof cd || lseek(fd, cd_at, SEEK_SET) < 0 ||
+            read_exact(fd, cd, sizeof cd) || rd32(cd) != 0x02014b50) goto done;
+        cd_at += sizeof cd;
+        n = rd16(cd + 28);
+        method = rd16(cd + 10);
+        packed = rd32(cd + 20);
+        bytes = rd32(cd + 24);
+        kind = (rd32(cd + 38) >> 16) & 0170000;
+        if (!n || n >= sizeof name || n > size - 22 - cd_at ||
+            (k < 2 && (method || rd16(cd + 8))) ||
+            (method != 0 && method != 8) || (!method && packed != bytes) ||
+            (rd16(cd + 8) & ~0x800u) || rd16(cd + 30) || rd16(cd + 32) ||
+            rd16(cd + 34) || rd32(cd + 42) != payload ||
+            bytes > 0x7fffffffu - total || read_exact(fd, name, n)) goto done;
+        cd_at += n;
+        total += bytes;
+        name[n] = 0;
+        int dir = name[n - 1] == '/';
+        if (unsafe_name(name) || memchr(name, 0, n) || strchr(name, '\\') ||
+            (kind && kind != (dir ? 0040000u : 0100000u)) ||
+            ((rd32(cd + 38) & 0x10) && !dir) || (dir && bytes)) goto done;
+        if (limit - payload < sizeof local + n ||
+            packed > limit - payload - sizeof local - n ||
+            lseek(fd, payload, SEEK_SET) < 0 || read_exact(fd, local, sizeof local) ||
+            rd32(local) != 0x04034b50 || memcmp(local + 4, cd + 6, 24) ||
+            rd16(local + 28) || read_exact(fd, other, n) || memcmp(name, other, n)) goto done;
+        payload += sizeof local + n + packed;
+        s->deflated = method == 8;
+        s->compressed = packed;
+        s->remaining = bytes;
+        s->finished = 0;
+        s->crc = crc32(0L, Z_NULL, 0);
+        memset(&s->z, 0, sizeof s->z);
+        if (method && inflateInit2(&s->z, -15) != Z_OK) goto done;
+        unsigned mode = rd32(cd + 38) >> 16;
+        ok = !visit(user, name, bytes, mode, read_part, s) && !s->remaining &&
+             (bytes || !read_part(s, NULL, 0)) && s->crc == rd32(cd + 16);
+        if (method) inflateEnd(&s->z);
+        if (!ok) goto done;
+    }
+    if (cd_at == size - 22 && payload == limit) result = 0;
+done:
+    free(s);
+    return result;
+}

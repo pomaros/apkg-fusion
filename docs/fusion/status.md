@@ -2290,6 +2290,19 @@ Limits and open work:
   base at exit, which is the reasoned cause of the Shell's "unfreed signal"
   report after a network command; that fix is unverified.
 
+## Signed ZIP prototype
+
+The [host tests](../../tests/apkg/test_signed_zip.py) run under both
+replacement modes with `make test-signed-zip`. They compare the signed
+records with PKG/1, extract with Python's ZIP reader, install the same
+archive locally and through a signed channel, and check offline rollback
+after changing personal files. Refusals cover an untrusted author, damaged
+signed records, mismatched members and incomplete archives with a warm
+cache. A signed system ZIP staged over loopback HTTP recovers from its
+mirror after a simulated process exit and loss of cached objects and
+the request. See the [proposed profile](signed-zip.md) for limits.
+Target execution and power-loss durability still need separate evidence.
+
 ## System staging
 
 The [handoff](system-staging.md) uses the common mirror selection, channel

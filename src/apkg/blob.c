@@ -194,7 +194,10 @@ static int write_all(int fd, const unsigned char *p, size_t size) {
 /* The caller has bounded the source stream to exactly size bytes. A failed
  * import leaves only verified immutable objects; its private temp is removed.
  */
-static apkg_status ak_blob_ingest_with(unsigned char *buffer, apkg_ctx *c, const char *sha, uint64_t size, int input, ak_import_progress *progress) {
+static apkg_status ak_blob_ingest_with(unsigned char *buffer, apkg_ctx *c,
+        const char *sha, uint64_t size, int input,
+        int (*pull)(void *, unsigned char *, size_t), void *user,
+        ak_import_progress *progress) {
     char dir[AK_PATH], temp[AK_PATH], final[AK_PATH], actual[65];
     int output = -1;
     unsigned char digest[32];
@@ -215,7 +218,8 @@ static apkg_status ak_blob_ingest_with(unsigned char *buffer, apkg_ctx *c, const
     pkg_sha256_init(&hash);
     while (left) {
         size_t take = left > AK_CHUNK ? AK_CHUNK : (size_t)left;
-        ssize_t n = read(input, buffer, take);
+        ssize_t n = pull ? (pull(user, buffer, take) ? 0 : (ssize_t)take)
+                         : read(input, buffer, take);
         if (n < 0 && errno == EINTR)
             continue;
         if (n <= 0) {
@@ -279,13 +283,23 @@ done:
 }
 /* The 64 KiB I/O buffer is heap memory: an AROS task stack has no guard
  * page, and these calls nest under deep tree walks. */
+apkg_status ak_blob_stream(apkg_ctx *c, const char *sha, uint64_t size,
+                           int (*pull)(void *, unsigned char *, size_t),
+                           void *user, ak_import_progress *progress) {
+    unsigned char *buffer = malloc(AK_CHUNK);
+    if (!buffer)
+        return APKG_NOMEM;
+    apkg_status code = ak_blob_ingest_with(buffer, c, sha, size, -1, pull, user, progress);
+    free(buffer);
+    return code;
+}
 apkg_status ak_blob_ingest(apkg_ctx *c, const char *sha, uint64_t size,
                            int input, ak_import_progress *progress) {
     unsigned char *buffer = malloc(AK_CHUNK);
     apkg_status code;
     if (!buffer)
         return APKG_NOMEM;
-    code = ak_blob_ingest_with(buffer, c, sha, size, input, progress);
+    code = ak_blob_ingest_with(buffer, c, sha, size, input, NULL, NULL, progress);
     free(buffer);
     return code;
 }

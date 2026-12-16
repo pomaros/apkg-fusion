@@ -221,7 +221,7 @@ void apkg_attestation_free(apkg_attestation *);
 apkg_status apkg_package_read(apkg_ctx *, apkg_bytes descriptor,
                               apkg_bytes signature_envelope, apkg_package **,
                               apkg_error **);
-/* Explicit write-mode import of an AROS PKG/1 envelope containing the signed
+/* Explicit write-mode import of PKG/1 or signed ZIP (with reader) containing the
  * descriptor, signature and exact content-addressed blobs. Managed state is
  * unchanged; verified objects are retained in the context's sibling store. */
 apkg_status apkg_package_import(apkg_ctx *, apkg_text archive,

@@ -17,4 +17,8 @@ int zip_extract(const char *archive, const char *dest, const char *strip,
  * the file `dest_file`. Fails if the member is not there. */
 int zip_extract_member(const char *archive, const char *member,
                        const char *dest_file, long max_file, char why[160]);
+/* Consume the complete ordered, single-disk signed ZIP profile by fd. */
+typedef int (*zip_visitor)(void *, const char *, unsigned, unsigned,
+                           int (*)(void *, unsigned char *, size_t), void *);
+int zip_visit_signed(int fd, unsigned size, zip_visitor visit, void *user);
 #endif

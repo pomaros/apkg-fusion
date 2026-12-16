@@ -152,6 +152,9 @@ apkg_status ak_channel_select(apkg_ctx *, const apkg_channel *, uint64_t,
                               apkg_error **);
 apkg_status ak_channel_source(const apkg_channel *, const char **, int *);
 apkg_status ak_import_tick(ak_import_progress *, uint64_t);
+apkg_status ak_blob_stream(apkg_ctx *, const char *, uint64_t,
+                           int (*)(void *, unsigned char *, size_t), void *,
+                           ak_import_progress *);
 apkg_status ak_blob_ingest(apkg_ctx *, const char *, uint64_t, int,
                            ak_import_progress *);
 apkg_status ak_package_payload_check(apkg_ctx *, const apkg_package *);
@@ -309,9 +312,12 @@ apkg_status ak_place_plan(apkg_ctx *, ak_installed old, ak_installed next,
                           char **system, char **installed, apkg_error **);
 apkg_status ak_place_recheck(apkg_ctx *, const ak_json *plan,
                              const void *old_state, size_t old_size);
+apkg_status ak_signed_zip(apkg_ctx *, int fd, unsigned size, const char *path,
+                          const apkg_observer *, apkg_bytes approved,
+                          apkg_package **, apkg_error **);
 apkg_status ak_archive_restore(apkg_ctx *, const char *path,
                                const char (*wanted)[65], size_t count,
-                               size_t *restored);
+                               size_t *restored, apkg_bytes approved);
 apkg_status ak_objects_restore(apkg_ctx *, const ak_json *, int descriptor,
                                const char *endpoint, const apkg_observer *,
                                apkg_error **);

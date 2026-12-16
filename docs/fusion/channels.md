@@ -335,7 +335,8 @@ source must be chosen again.
 ## Atomic local publication
 
 `tools/apkg-channel ARCHIVE --directory CHANNEL --id CHANNEL-ID --sign KEY`
-publishes one real PKG/1 artifact. It verifies the entire archive through the
+publishes one PKG/1 or [signed ZIP](signed-zip.md) artifact unchanged.
+It verifies the entire archive through the
 common engine in a private, discarded validation root. That root authorizes the
 artifact's claimed author key only for cryptographic/content/CPU verification;
 it grants no author/account/channel rights to a client. The producer never

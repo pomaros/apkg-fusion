@@ -42,6 +42,7 @@ tests remain active.
 | Relationships | Preserve depends, recommends, conflicts, replaces and installation reasons. | Both suites plus combined plans and replacement interruption cases. |
 | Providers | Prefer compatible installed providers and show changes. | Multiple providers, incompatible ABIs, package/capability conflicts and actual loader resolution. |
 | Bundles | Launch applications without registry membership. | Manual unpack and launch, moved bundles, managed adoption/movement and hostile paths. |
+| Signed ZIP proposal | Use one standard ZIP for manual extraction, direct installation and a signed channel. | [Profile tests](signed-zip.md) compare signed records with PKG/1, reject untrusted authors and unlisted, missing or changed contents, and exercise upgrade, rollback and offline recovery with lost objects. |
 | Payload fidelity | Preserve empty directories, hidden files, icons and AROS attributes. | Independent installed-tree comparison after host packaging and AROS installation. |
 | Ownership/configuration | Preserve edits and unknown files; refuse unauthorized takeover. | Upgrade/remove/repair with edited, missing, foreign and shared files. |
 | Repair | Restore verified content under trust and configuration policy. | Corrupt/missing files, edited configuration and withdrawn/unavailable sources. |

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 John Knipper
-"""Publish a verified PKG/1 archive into an atomic local signed channel.
+"""Publish a verified PKG/1 or signed ZIP archive into an atomic local signed channel.
 
 Publication is independent of catalogue review. Clients must separately trust
 channel and author keys. Only the supplied artifact is exported, never a
@@ -71,6 +71,22 @@ def engine_run(engine, *args):
 def archive_metadata(path):
     with regular_open(path) as stream:
         header = stream.read(8)
+        if header[:4] == b'PK\x03\x04':
+            # Read only the bounded, stored bootstrap records. archive-check
+            # validates both directories and the entire signed payload.
+            stream.seek(0)
+            objects = {}
+            for kind, limit in (('descriptor', META_MAX), ('signature', 16384)):
+                name = ('.apkg/' + kind + '.json').encode()
+                local = stream.read(30)
+                if len(local) != 30 or local[:4] != b'PK\x03\x04':
+                    raise Refusal('missing signed ZIP metadata')
+                packed, size, length, extra = struct.unpack_from('<IIHH', local, 18)
+                if (local[6:10] != bytes(4) or packed != size or size > limit or
+                        length != len(name) or extra or stream.read(length) != name):
+                    raise Refusal('invalid signed ZIP metadata')
+                objects[kind] = json.loads(stream.read(size))
+            return objects
         if len(header) != 8 or header[:4] != b'PKG\1':
             raise Refusal('not a PKG/1 archive')
         total = struct.unpack('>I', header[4:])[0]

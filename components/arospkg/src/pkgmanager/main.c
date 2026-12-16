@@ -2082,7 +2082,7 @@ static Object *help_button(const char *label, const char *help)
     return o;
 }
 
-int ak_unpack_author_archive(const char *, const char *, char[160]);
+void ak_register_archive_readers(void);
 static int real_main(int argc, char **argv)
 {
     ULONG sigs = 0, portsig, rxsig;
@@ -2094,7 +2094,7 @@ static int real_main(int argc, char **argv)
 
     /* Channel archives may be rebuilt from authors' ZIP and LHA archives,
      * with the readers this program installs apkg 0.8 packages with. */
-    apkg_client_unpacker(ak_unpack_author_archive);
+    ak_register_archive_readers();
 
     for (i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--log") && i + 1 < argc) {

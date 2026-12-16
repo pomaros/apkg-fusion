@@ -15,6 +15,9 @@ make build/apkg
   --authority 0123456789abcdef0123456789abcdef --runtime native
 ```
 
+Use `--format zip` with a `.zip` output for the experimental
+[signed ZIP profile](signed-zip.md). The default remains PKG/1.
+
 The authority is an explicitly chosen persistent publisher identity; it is not
 inferred from a key or directory name. Publishing an artifact does not make that
 authority trusted by clients. Root trust must independently authorize the exact

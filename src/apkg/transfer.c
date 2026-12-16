@@ -567,7 +567,11 @@ apkg_status ak_objects_restore(apkg_ctx *ctx, const ak_json *j, int descriptor,
         }
         if (!code)
             code = ak_archive_restore(ctx, archive, (const char (*)[65])wanted,
-                                      count, &restored);
+                                      count, &restored,
+                                      (apkg_bytes){(const unsigned char *)j->text +
+                                                   j->tokens[descriptor].start,
+                                                   j->tokens[descriptor].end -
+                                                   j->tokens[descriptor].start});
         if (!code && restored != count)
             code = ak_fail(e, APKG_INTEGRITY,
                            "the channel's archive does not carry every "

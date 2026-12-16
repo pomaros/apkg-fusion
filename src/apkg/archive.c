@@ -129,6 +129,13 @@ apkg_status apkg_package_import(apkg_ctx *c, apkg_text archive,
         code = APKG_INTEGRITY;
         goto done;
     }
+    if (!memcmp(header, "PK\003\004", 4)) {
+        code = ak_signed_zip(c, fd, (unsigned)start.st_size, path, observer,
+                             (apkg_bytes){0}, &p, e);
+        if (code)
+            goto done;
+        goto verify_payload;
+    }
     if (memcmp(header, "PKG\1", 4)) {
         code = APKG_UNSUPPORTED;
         goto done;
@@ -251,6 +258,7 @@ apkg_status apkg_package_import(apkg_ctx *c, apkg_text archive,
             code = APKG_INTEGRITY;
             goto done;
         }
+verify_payload:
     if (fstat(fd, &end) || start.st_dev != end.st_dev ||
         start.st_ino != end.st_ino || start.st_size != end.st_size) {
         code = APKG_STALE;
@@ -281,7 +289,7 @@ done:
 static int digest_order(const void *a, const void *b) { return strcmp(a, b); }
 apkg_status ak_archive_restore(apkg_ctx *c, const char *path,
                                const char (*wanted)[65], size_t count,
-                               size_t *restored) {
+                               size_t *restored, apkg_bytes approved) {
     unsigned char header[8];
     uint64_t remaining, size;
     struct stat st;
@@ -294,8 +302,19 @@ apkg_status ak_archive_restore(apkg_ctx *c, const char *path,
     if (fd < 0)
         return errno == ENOENT ? APKG_NOT_FOUND : APKG_IO;
     if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 8 ||
-        st.st_size > AK_ARCHIVE_MAX || exact_read(fd, header, 8) ||
-        memcmp(header, "PKG\1", 4) ||
+        st.st_size > AK_ARCHIVE_MAX || exact_read(fd, header, 8)) {
+        close(fd);
+        return APKG_INTEGRITY;
+    }
+    if (!memcmp(header, "PK\003\004", 4)) {
+        code = ak_signed_zip(c, fd, (unsigned)st.st_size, path, NULL, approved,
+                             NULL, NULL);
+        close(fd);
+        if (!code)
+            *restored = count; /* every file of the approved descriptor was read */
+        return code;
+    }
+    if (memcmp(header, "PKG\1", 4) ||
         pkg_be32_get(header + 4) != (uint64_t)st.st_size) {
         close(fd);
         return APKG_INTEGRITY;

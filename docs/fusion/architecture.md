@@ -151,6 +151,14 @@ supplies the independent boot environment, trusted policy and rescue path.
 The common client checks the root journal even without a request, completes
 recovery offline and acknowledges a matching request only after success.
 
+## Package containers
+
+The [signed ZIP proposal](signed-zip.md) carries the same signed descriptor
+and signature as PKG/1. Native import checks the complete manifest inventory
+before an installation can be approved. The selected transport preserves
+the common plan, transactional installation and offline recovery contracts.
+Existing third-party archives can retain their catalogue-supplied metadata.
+
 ## Publication and qualifications
 
 One author description feeds packaging and publication. Authors can publish
