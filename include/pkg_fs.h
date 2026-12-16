@@ -203,6 +203,13 @@ int pkg_net_send(const char *method, const char *url, const char *body_file,
  * request. Called when an operation ends, so nothing outlives it. */
 void pkg_net_idle_close(void);
 
+/* The end of a task's network work, called by that task: its kept
+ * connections are closed and, on AROS, the bsdsocket.library base it opened.
+ * A base belongs to the task that opened it, so a program that does network
+ * work in a worker task calls this before the task ends; the next task opens
+ * its own. Nothing happens for a base another task opened. */
+void pkg_net_task_end(void);
+
 /* Where downloaded channel files are kept: PKG_CACHE, or the host's usual
  * cache directory. Caller frees. */
 char *pkg_cache_dir(void);
