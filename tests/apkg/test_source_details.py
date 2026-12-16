@@ -166,6 +166,26 @@ class UpdateAll(unittest.TestCase):
             self.assertEqual(self.versions(s), {'app': '2.0', 'provider': '1.3', 'tool': '1.1'})
             self.assertIn('status 0 previews 0 n 2 done 0 failed 0', self.worker(s, 'app,tool', 1))
 
+    def test_shared_dependency_upgraded_once_for_two_updates(self):
+        """Both updates need the same newer provider: the first item
+        upgrades it, the second must still be carried out, not refused
+        as a changed plan."""
+        with tempfile.TemporaryDirectory() as d:
+            s = Sources(Path(d))
+            s.offer(s.extra, 'provider', '1.2', b'provider')
+            s.offer(s.main, 'app', '1.0', b'app', depends=['provider >= 1.1'])
+            s.offer(s.main, 'tool', '1.0', b'tool', depends=['provider >= 1.1'])
+            s.add_both(self)
+            for name in ('app', 'tool'):
+                self.assertEqual(confirmed('source-install', s.root, name).returncode, 0)
+            s.offer(s.extra, 'provider', '1.3', b'provider13')
+            s.offer(s.main, 'app', '2.0', b'app2', depends=['provider >= 1.3'])
+            s.offer(s.main, 'tool', '2.0', b'tool2', depends=['provider >= 1.3'])
+            self.assertEqual(cli('source-refresh', s.root).returncode, 0)
+            out = self.worker(s, 'app,tool', 1)
+            self.assertIn('status 0 previews 1 n 2 done 2 failed 0', out)
+            self.assertEqual(self.versions(s), {'app': '2.0', 'provider': '1.3', 'tool': '2.0'})
+
 
 if __name__ == '__main__':
     unittest.main()

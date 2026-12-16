@@ -74,6 +74,7 @@ static apkg_event_action progress(void *user, const apkg_event *event) {
 typedef struct {
     apkg_digest digest, selection;
     int planned;
+    pm_plan *shown;                 /* this item's plan as previewed */
 } upall_item;
 typedef struct {
     upall_item *item;
@@ -114,6 +115,12 @@ static int keep_plan(void *user, const apkg_plan *plan, const char *text) {
         t->error = APKG_NOMEM;
         return 0;
     }
+    FreeVec(t->item->shown);
+    if (!(t->item->shown = AllocVec(sizeof *t->item->shown, MEMF_ANY | MEMF_CLEAR))) {
+        t->error = APKG_NOMEM;
+        return 0;
+    }
+    pm_plan_parse(text, t->item->shown);
     t->item->planned = 1;
     t->item->digest = apkg_plan_get(plan)->plan_digest;
     t->item->selection = proposal.selection;
@@ -125,13 +132,31 @@ typedef struct {
     apkg_digest expected, after;
     int advanced, changed;
 } upall_check;
+/* After an earlier item of the batch was committed, a package this item
+ * shared with it (a common dependency) is in place already and leaves the
+ * new plan. The rest must be what was shown for this item: every package
+ * that changes, with the version and revision shown, from a source the
+ * preview named. */
+static int narrowed(const pm_plan *shown, const char *text) {
+    pm_plan *now = AllocVec(sizeof *now, MEMF_ANY | MEMF_CLEAR);
+    int ok, i, j;
+    if (!now) return 0;
+    ok = shown && !shown->overflow && pm_plan_parse(text, now) == 0 && !now->overflow &&
+         !pm_plan_unshown(now, shown);
+    for (i = 0; ok && i < now->nchannels; i++) {
+        for (j = 0; j < shown->nchannels && strcmp(shown->channels[j], now->channels[i]); j++) ;
+        ok = j < shown->nchannels;
+    }
+    FreeVec(now);
+    return ok;
+}
 static int approve_shown(void *user, const apkg_plan *plan, const char *text) {
     upall_check *c = user;
     apkg_source_proposal proposal;
-    (void)text;
     if (apkg_client_source_proposal(plan, &proposal) ||
         memcmp(c->expected.bytes, proposal.before.bytes, 32) ||
-        memcmp(c->item->selection.bytes, proposal.selection.bytes, 32) ||
+        (memcmp(c->item->selection.bytes, proposal.selection.bytes, 32) &&
+         !(c->advanced && narrowed(c->item->shown, text))) ||
         (!c->advanced && memcmp(c->item->digest.bytes, apkg_plan_get(plan)->plan_digest.bytes, 32))) {
         c->changed = 1;
         return 0;
@@ -247,6 +272,7 @@ static apkg_status upgrade_all(job *j, const apkg_observer *observer,
        still reported as a whole by the counts. */
     if (code == APKG_CANCELLED && !d->all_stopped) d->all_stopped = 1;
     j->common_current[0] = 0;
+    for (at = 0; at < d->all_n; at++) FreeVec(items[at].shown);
     FreeVec(items);
     return code ? code : failure;
 }
