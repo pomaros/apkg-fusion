@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 John Knipper */
 #include "internal.h"
+#include "apkg_client.h"
 #include <stdint.h>
 #include <string.h>
 /* The catalogue is bounded independently from the resolver's relevant pool.
@@ -8,6 +9,41 @@
  * needs, without downloading unrelated candidates or duplicating the solver. */
 #define AK_CANDIDATES 128u
 #define AK_EDGE_CHECKS 1000000u
+/* A batch advances the root between independent items. Bind each selected
+ * descriptor to its own signed source, including dependencies, and bind
+ * all live before/after effects. Canonical strings contain no NUL bytes. */
+static void selection_field(struct pkg_sha256 *h, const char *s) {
+    pkg_sha256_update(h, s ? s : "", s ? strlen(s) + 1 : 1);
+}
+static void source_selection(apkg_plan *p, const apkg_package *const *packages,
+                             size_t count) {
+    struct pkg_sha256 h;
+    if (!count || !p->changes || !p->origins)
+        return;
+    pkg_sha256_init(&h);
+    selection_field(&h, p->changes);
+    selection_field(&h, p->system);
+    selection_field(&h, p->requirements);
+    for (size_t i = 0; i < count; i++) {
+        const apkg_package *q = packages[i];
+        if (!q->origin || !q->signature)
+            return;
+        pkg_sha256_update(&h, q->digest.bytes, 32);
+        selection_field(&h, q->signature);
+        selection_field(&h, q->origin);
+    }
+    pkg_sha256_final(&h, p->source_selection.bytes);
+    p->has_selection = 1;
+}
+apkg_status apkg_client_source_proposal(const apkg_plan *p,
+                                         apkg_source_proposal *out) {
+    if (!p || !out || !p->has_selection || p->view.kind != APKG_PLAN_RESOLVE)
+        return APKG_INVALID;
+    out->before = p->before;
+    out->selection = p->source_selection;
+    ak_hash(p->root_record, strlen(p->root_record), &out->after);
+    return APKG_OK;
+}
 static int copy_text(apkg_text text, char *out, size_t size) {
     if (text.size >= size)
         return -1;
@@ -334,6 +370,9 @@ apkg_status ak_plan_channels_install(apkg_ctx *ctx, const apkg_snapshot *s,
         code = ak_plan_bind(ctx, *out,
                             (const apkg_package *const *)resolution.packages,
                             resolution.count, error);
+        if (!code && applications_only)
+            source_selection(*out, (const apkg_package *const *)resolution.packages,
+                             resolution.count);
         if (code) {
             apkg_plan_free(*out);
             *out = NULL;

@@ -54,6 +54,12 @@ void PutMsg(struct MsgPort *port, struct Message *message) {
             assert(strstr(m->common_preview, "Signature: verified"));
         if (running->common_action == APKG_CLIENT_CHANNEL_ACCEPT)
             assert(strstr(m->common_preview, "Channel signing key:"));
+        if (choice == 58 && running->kind == JOB_COMMON_UPGRADE_ALL) {
+            puts(m->common_preview);
+            puts("Waiting for batch confirmation");
+            fflush(stdout);
+            assert(getchar() == 'y');
+        }
         running->common_decision = choice == 0 ? -1 : 1;
         if (choice == 2) {
             running->common_decision = 0;

@@ -1594,7 +1594,7 @@ static int on_message(pm_msg *m)
             if (ok && m->common_record) {
                 snprintf(last_verify.name, sizeof last_verify.name, "%s", name);
                 FreeVec(last_verify.text); last_verify.text = m->common_record; m->common_record = NULL;
-                snprintf(line, sizeof line, "verified %s: see Details", name);
+                snprintf(line, sizeof line, "File check complete for %s: see Details", name);
             } else snprintf(line, sizeof line, "cannot verify %s: %s", name, why);
         } else if (kind == JOB_RUN) {
             if (ok) snprintf(line, sizeof line, "started %s", name);

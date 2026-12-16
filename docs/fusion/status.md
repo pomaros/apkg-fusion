@@ -2118,6 +2118,16 @@ from the earlier source; a dependency from another source recording both
 floors; refusals for two authorities, an unknown name and an unreadable
 source; and removal that keeps installed packages and is never rolled back.
 
+## PkgManager batch approval
+
+The [worker tests](../../tests/apkg/test_source_details.py) cover a single
+confirmation for independent updates and a change of source at the same
+version and revision while the prompt is open. The first item requires the
+approved plan digest. Later items require the exact root state left by
+the previous commit and the same signed selections, origins, requirements
+and file effects as shown for each item. A changed item returns STALE.
+The installed file check reports completion separately from its findings.
+
 ## Root identity renewal
 
 [Renewal](operations.md#root-identity-renewal) gives a root copied from a
@@ -2130,7 +2140,9 @@ copy of the renewed root, an explicit repeat, digest confirmation, refusal of
 absent and pending roots, rollback of a pre-renewal transaction through the
 renewal record and refusal without it, refusal to roll back the renewal,
 crashes before and after the decision, and the staging work drawer following
-the root or refusing while a request waits. The AROS physical identity used
+the root or refusing while a request waits. The [staging tests](../../tests/apkg/test_system_staging.py)
+cover an incompatible copied store, a fresh drawer on the copy, and a
+retry after two committed renewal interruptions. The AROS physical identity used
 by `--if-copied` (volume name, volume date, object key) still needs a target
 check on an installed system.
 

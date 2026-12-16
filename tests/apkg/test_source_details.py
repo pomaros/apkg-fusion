@@ -117,6 +117,34 @@ class UpdateAll(unittest.TestCase):
     def versions(self, s):
         return {r['descriptor']['body']['name']: r['descriptor']['body']['version'] for r in body(s.root)['installed']}
 
+    def test_same_revision_from_new_source_needs_new_approval(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = Sources(Path(d))
+            for name in ('tool', 'client'):
+                s.offer(s.main, name, '1.0', b'one')
+            s.offer(s.extra, 'other', '1.0', b'x')
+            s.add_both(self)
+            for name in ('tool', 'client'):
+                self.assertEqual(confirmed('source-install', s.root, name).returncode, 0)
+            s.offer(s.extra, 'tool', '2.0', b'two')
+            s.offer(s.extra, 'client', '2.0', b'preview')
+            with subprocess.Popen([clients.WORKER, s.root, 'tool,client', '57', '58'],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+                try:
+                    for line in proc.stdout:
+                        if line.startswith('Waiting for batch confirmation'):
+                            break
+                    else:
+                        self.fail('missing confirmation')
+                    s.offer(s.main, 'client', '2.0', b'new build')
+                    out, _ = proc.communicate('y', timeout=60)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+            self.assertIn('status 8 previews 1 n 2 done 1 failed 1 stopped 0 first client', out)
+            self.assertEqual((s.root / 'client/Drawer/program').read_bytes(), b'one')
+            self.assertEqual((s.root / 'tool/Drawer/program').read_bytes(), b'two')
+
     def test_one_confirmation_for_every_update(self):
         with tempfile.TemporaryDirectory() as d:
             s = Sources(Path(d))

@@ -3,6 +3,7 @@
 """Signed aros-base staging, offline boot and recovery on disposable host roots."""
 import ctypes as C
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import tempfile
 import unittest
 
 from support import Text, lib
+from test_root_renew import copy, crash, renew
 from test_author import build, key_fixture, author_fixture
 from test_channel import CHANNEL
 from test_client import cli
@@ -115,6 +117,42 @@ class Staging(unittest.TestCase):
         report = cli('verify', self.root, NAME, '--store', self.work / 'Store')
         self.ok(report)
         self.assertIn('changed 0\nedited 1\nmissing 0', report.stdout)
+
+    def test_copy_requires_a_private_store_before_renewal(self):
+        self.ok(self.stage(), 'staged')
+        self.ok(self.boot(), 'applied')
+        other, work = self.d / 'installed', self.d / 'copied-work'
+        copy(self.root, other)
+        shutil.copytree(self.work, work)
+        before = (other / '.apkg/state').read_bytes()
+        self.assertEqual(renew(other, '--if-copied', '--stage-work', work, '--yes').returncode, 14)
+        self.assertEqual((other / '.apkg/state').read_bytes(), before)
+        self.publish('3.0')
+        self.assertEqual(cli('system-stage', other, work, CHANNEL, NAME, self.channel).returncode, 14)
+        self.assertFalse((work / 'Pending').exists())
+        fresh = self.d / 'new-work'
+        fresh.mkdir()
+        self.ok(renew(other, '--if-copied', '--stage-work', fresh, '--yes'))
+        self.ok(cli('system-stage', other, fresh, CHANNEL, NAME, self.channel), 'staged')
+        self.ok(cli('system-boot', other, fresh, CHANNEL, NAME,
+                    '--policy', self.policy, '--yes'), 'applied')
+        self.assertEqual((other / 'C/Copy').read_text(), '3.0')
+        self.assertEqual((other / 'S/Startup').read_text(), 'my settings')
+        self.assertEqual((other / 'C/User').read_text(), 'mine')
+
+    def test_retry_renewal_after_decision_with_bound_work(self):
+        self.ok(self.stage(), 'staged')
+        self.ok(self.boot(), 'applied')
+        for _ in range(2):
+            self.assertEqual(crash(self.root, 4), 99)
+            self.ok(cli('recover', self.root))
+        for expected in ('yes', 'no'):
+            result = renew(self.root, '--if-copied', '--stage-work', self.work, '--yes')
+            self.ok(result)
+            self.assertIn('renewed=' + expected, result.stdout)
+        self.publish('3.0')
+        self.ok(self.stage(), 'staged')
+        self.ok(self.boot(), 'applied')
 
     def test_signed_http_then_boot_offline(self):
         self.ok(self.boot(), 'idle')

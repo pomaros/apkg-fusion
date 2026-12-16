@@ -32,6 +32,14 @@ apkg_status apkg_client_fetch(const char *url, const char *output,
 typedef int (*apkg_unpack_fn)(const char *archive, const char *directory,
                               char why[160]);
 apkg_status apkg_client_unpacker(apkg_unpack_fn);
+/* Compare a source-install proposal across earlier commits in one batch.
+ * Require the exact plan on the original snapshot. After a successful item,
+ * require its predicted after digest as the next before digest, and the same
+ * selection and effects as previewed. Approval still uses the full plan. */
+typedef struct {
+    apkg_digest before, after, selection;
+} apkg_source_proposal;
+apkg_status apkg_client_source_proposal(const apkg_plan *, apkg_source_proposal *);
 typedef int (*apkg_confirm_fn)(void *, const apkg_plan *,
                                const char *presentation);
 /* The store directory (apkg_open_options.store) of every context the client

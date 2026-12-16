@@ -4,6 +4,9 @@
  * A distribution supplies a trusted boot environment and a private work
  * directory. Pending requests one build. Only the root journal determines
  * whether a transaction needs recovery. */
+#ifdef __AROS__
+#define _GNU_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include "apkg_client.h"
 #include "internal.h"
@@ -409,6 +412,8 @@ static apkg_status run(const apkg_system_request *q, const char *endpoint,
     code = inspect(&h, policy);
     if (!code && h.snapshot->view.identity_state == APKG_KNOWN)
         code = check_owner(&h);
+    if (!code && endpoint)
+        code = ak_store_check(h.ctx->store, h.ctx->root);
     if (!code)
         code = handoff(&h, endpoint, policy);
 done:

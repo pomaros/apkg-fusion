@@ -105,7 +105,11 @@ Bindings to the identity:
   under the drawer's lock. It refuses with CONFLICT before any change when
   the drawer serves another root or holds a staged `Pending` request, which
   is bound to the old identity: start the system once to apply it, then
-  renew.
+  renew. Give a copied installation a fresh, empty work drawer. Renewal
+  and staging refuse a store bound to another root path before changing
+  identity or publishing a request. After interrupted renewal, recover the
+  root and retry with the same drawer. A previous owner is accepted only
+  when committed renewal history connects it to the current identity.
 - Plans, channel origins and approvals bind the identity of the moment;
   plans prepared before a renewal are stale.
 - Kept source indexes (`ROOT.apkg-sources`), the object and archive stores
