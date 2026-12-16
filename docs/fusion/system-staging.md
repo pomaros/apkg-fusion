@@ -118,7 +118,10 @@ execution. The CLI requires `--yes` for boot. Neither call reboots the system.
   the root ID, keeps a signed file channel in `Mirror` and retained content
   in `Store`. A root that receives a new identity
   ([renewal](operations.md#root-identity-renewal)) takes its drawer along
-  with `--stage-work WORK`. Allow room for the archive, imported objects and temporary
+  with `--stage-work WORK` at the same root path. For a fresh installation,
+  exclude populated work drawers from the distribution image and create a
+  private empty drawer on the target. Preserve live recovery data.
+  Allow room for the archive, imported objects and temporary
   copies. Preserve both directories until the transaction is complete.
 - Stage flushes the mirror, publishes `Pending` and flushes the work directory
   before reporting success. On AROS the handler must support `ACTION_FLUSH`.

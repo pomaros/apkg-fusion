@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tomasz Staniak
+ * Copyright (c) 2026 John Knipper
  *
  * A new identity for a copied root.
  *
@@ -330,8 +331,9 @@ typedef struct {
     int rebind;
 } stage_work;
 static apkg_status work_open(stage_work *w, const char *given, const char *id,
+                             apkg_ctx *c, const apkg_snapshot *s,
                              apkg_error **e) {
-    char pending[AK_PATH];
+    char pending[AK_PATH], store[AK_PATH], mirror[AK_PATH];
     unsigned char *bytes = NULL;
     size_t n = 0;
     int busy = 0;
@@ -339,6 +341,8 @@ static apkg_status work_open(stage_work *w, const char *given, const char *id,
         pkg_fs_canonical_dir(given, w->work, sizeof w->work))
         return ak_fail(e, APKG_NOT_FOUND, "no such work drawer", given);
     if (ak_path(w->owner, w->work, ".apkg-stage-root") ||
+        ak_path(store, w->work, "Store") ||
+        ak_path(mirror, w->work, "Mirror") ||
         ak_path(pending, w->work, "Pending"))
         return APKG_LIMIT;
 #ifdef __AROS__
@@ -355,15 +359,6 @@ static apkg_status work_open(stage_work *w, const char *given, const char *id,
     int owner = ak_exists(w->owner);
     if (owner < 0 || pkg_fs_path_is_link(w->owner) > 0)
         return APKG_IO;
-    if (!owner)
-        return APKG_OK; /* nothing staged for any root yet */
-    if (ak_read(w->owner, &bytes, &n, 64))
-        return APKG_IO;
-    int same = n == 32 && !memcmp(bytes, id, 32);
-    free(bytes);
-    if (!same)
-        return ak_fail(e, APKG_CONFLICT,
-                       "the work drawer serves another root", w->work);
     int waiting = ak_exists(pending);
     if (waiting < 0)
         return APKG_IO;
@@ -373,6 +368,41 @@ static apkg_status work_open(stage_work *w, const char *given, const char *id,
                        "identity; start the system once to apply it, then "
                        "renew",
                        pending);
+    if (!owner) {
+        if (ak_exists(store) || ak_exists(mirror))
+            return ak_fail(e, APKG_CONFLICT, "unbound staging data", w->work);
+        return APKG_OK;
+    }
+    int present = ak_exists(store);
+    if (present < 0)
+        return APKG_IO;
+    if (present) {
+        apkg_status code = ak_store_check(store, c->root);
+        if (code)
+            return ak_fail(e, code, "cannot reuse this staging store for the root",
+                           store);
+    }
+    if (ak_read(w->owner, &bytes, &n, 64))
+        return APKG_IO;
+    int same = n == 32 && !memcmp(bytes, id, 32);
+    /* A reset may commit the new identity before the command can update
+     * the drawer. Only a committed renewal in this root's own history
+     * connects the old owner to the current identity. */
+    if (!same && n == 32) {
+        ak_lineage lineage = {0};
+        apkg_status code = ak_lineage_read(c, s, &lineage);
+        if (!code && !memchr(bytes, 0, n))
+            same = ak_lineage_has(&lineage, (const char *)bytes);
+        ak_lineage_free(&lineage);
+        if (code) {
+            free(bytes);
+            return code;
+        }
+    }
+    free(bytes);
+    if (!same)
+        return ak_fail(e, APKG_CONFLICT,
+                       "the work drawer serves another root", w->work);
     w->rebind = 1;
     return APKG_OK;
 }
@@ -450,7 +480,7 @@ apkg_status ak_root_renew_command(int argc, char **argv) {
             goto done;
         }
     }
-    if (work && (code = work_open(&w, work, old, &e)) != APKG_OK)
+    if (work && (code = work_open(&w, work, old, c, s, &e)) != APKG_OK)
         goto done;
     code = apkg_plan_root_renew(c, s, &p, &e);
     if (!code)
@@ -472,13 +502,6 @@ apkg_status ak_root_renew_command(int argc, char **argv) {
         goto done;
     renewed = 1;
     ak_tohex(apkg_plan_get(p)->root_id.bytes, 16, next);
-    if (marker_write(c, next)) {
-        code = ak_fail(&e, APKG_IO,
-                       "the identity was renewed, but its record could not "
-                       "be written; --if-copied would renew it again",
-                       root);
-        goto done;
-    }
     if (w.rebind) {
         if (pkg_fs_write_atomic(w.owner, next, 32) || ak_sync_dir(w.work)) {
             code = ak_fail(&e, APKG_IO,
@@ -488,6 +511,15 @@ apkg_status ak_root_renew_command(int argc, char **argv) {
                            w.owner);
             goto done;
         }
+    }
+    /* Publish the first-boot completion marker last. A retry must still
+     * inspect the work binding after interruption. */
+    if (marker_write(c, next)) {
+        code = ak_fail(&e, APKG_IO,
+                       "the identity was renewed, but its record could not "
+                       "be written; --if-copied would renew it again",
+                       root);
+        goto done;
     }
 done:
     work_close(&w);

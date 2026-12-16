@@ -23,15 +23,15 @@ static int digest_compare(const void *a, const void *b) {
 }
 /* A prune retains only this root's live objects. Bind an external store
  * before its first import so a second root cannot lose its repair data. */
-apkg_status ak_store_claim(apkg_ctx *c) {
+static apkg_status store_binding(const char *store, const char *root, int claim) {
     char owner[AK_PATH], objects[AK_PATH], archives[AK_PATH], temp[AK_PATH];
     unsigned char *bytes = NULL, random[16];
     char leaf[64] = ".apkg-owner.";
     size_t size = 0;
-    if (!*c->store)
+    if (!*store)
         return APKG_OK;
-    if (ak_path(owner, c->store, ".apkg-owner") ||
-        ak_store_path(c, "objects", objects) || ak_store_path(c, "archives", archives))
+    if (ak_path(owner, store, ".apkg-owner") ||
+        ak_path(objects, store, "objects") || ak_path(archives, store, "archives"))
         return APKG_LIMIT;
     if (!ak_exists(owner)) {
         if (ak_exists(objects) || ak_exists(archives)) {
@@ -39,12 +39,14 @@ apkg_status ak_store_claim(apkg_ctx *c) {
             if (ak_exists(owner) != 1)
                 return APKG_CONFLICT;
         } else {
+            if (!claim)
+                return APKG_OK;
             if (pkg_fs_random(random, sizeof random))
                 return APKG_IO;
             ak_tohex(random, sizeof random, leaf + strlen(leaf));
-            if (ak_path(temp, c->store, leaf))
+            if (ak_path(temp, store, leaf))
                 return APKG_LIMIT;
-            if (ak_write(temp, c->root, strlen(c->root), 1)) {
+            if (ak_write(temp, root, strlen(root), 1)) {
                 unlink(temp);
                 return APKG_IO;
             }
@@ -53,15 +55,24 @@ apkg_status ak_store_claim(apkg_ctx *c) {
                 if (ak_exists(owner) != 1)
                     return APKG_IO;
             }
-            if (ak_sync_dir(c->store))
+            if (ak_sync_dir(store))
                 return APKG_IO;
         }
     }
     if (ak_read(owner, &bytes, &size, AK_PATH))
         return APKG_IO;
-    int matches = size == strlen(c->root) && !memcmp(bytes, c->root, size);
+    int matches = size == strlen(root) && !memcmp(bytes, root, size);
     free(bytes);
     return matches ? APKG_OK : APKG_CONFLICT;
+}
+apkg_status ak_store_claim(apkg_ctx *c) {
+    return store_binding(c->store, c->root, 1);
+}
+/* Check the path owner without claiming an unused staging store. */
+apkg_status ak_store_check(const char *store, const char *root) {
+    if (pkg_fs_path_is_link(store) != 0)
+        return APKG_CONFLICT;
+    return store_binding(store, root, 0);
 }
 static int hex_name(const char *s, size_t n) {
     for (size_t i = 0; i < n; i++)
