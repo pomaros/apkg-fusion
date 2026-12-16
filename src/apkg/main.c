@@ -219,7 +219,7 @@ static int apkg_main(int argc, char **argv) {
             "PACKAGE-DIRECTORY [--takeover] [--confirm "
             "DIGEST]\nadopt-set ROOT MANIFEST [--json | --confirm DIGEST]\nadopt ROOT ARTIFACT --evidence FILE [--confirm DIGEST]\nremove|repair ROOT NAME [--yes | --confirm DIGEST] | upgrade ROOT PACKAGE-DIRECTORY [--takeover] "
             "| rollback ROOT HISTORY | rollback-last ROOT NAME|-\nresolve ROOT PACKAGE-DIRECTORY [--pool "
-            "DIRECTORY] [--takeover] [--confirm DIGEST]\nlist|show ROOT [MATCH] | info ROOT NAME [FIELD] | requirements ROOT ENDPOINT CHANNEL-ID NAME | verify ROOT NAME [--strict] | "
+            "DIRECTORY] [--takeover] [--confirm DIGEST]\nlist|show ROOT [MATCH] | info ROOT NAME [FIELD] | requirements ROOT ENDPOINT CHANNEL-ID NAME | verify ROOT NAME [--strict] | flush PATH | "
             "bundle-check|run-bundle FOLDER TARGET\nsource-inventory FOLDER | "
             "source-entry PATH | "
             "channel-inspect|channel-open|channel-updates ROOT ENDPOINT CHANNEL-ID "
@@ -863,6 +863,16 @@ static int apkg_main(int argc, char **argv) {
                 puts(text);
         } else
             code = apkg_client_run(argv[2], argv[3], &e);
+        goto done;
+    }
+    if (!strcmp(argv[1], "flush")) {
+        /* For installer scripts: what was written on PATH's volume reaches
+         * the disk before the next step (ACTION_FLUSH on AROS, fsync of the
+         * directory elsewhere). Fails when the volume cannot say so. */
+        if (argc != 3) goto done;
+        code = ak_sync_dir(argv[2])
+                   ? ak_fail(&e, APKG_IO, "cannot write back the volume of", argv[2])
+                   : APKG_OK;
         goto done;
     }
     if (!strcmp(argv[1], "verify")) {
