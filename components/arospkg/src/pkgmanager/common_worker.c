@@ -71,11 +71,39 @@ static apkg_event_action progress(void *user, const apkg_event *event) {
  * carried out; the plans go to the window together, as one text, and the
  * user decides once. Recheck each item against its own approved selection
  * and the exact state left by earlier successful items. */
+enum { UP_CURRENT, UP_UPDATED, UP_FAILED, UP_CHANGED, UP_NOT_REACHED };
 typedef struct {
     apkg_digest digest, selection;
     int planned;
     pm_plan *shown;                 /* this item's plan as previewed */
+    int outcome;                    /* UP_*, for the report */
+    char why[120];
 } upall_item;
+static void why_of(upall_item *it, apkg_status one, const apkg_error *detail) {
+    const apkg_error_view *v = detail ? apkg_error_get(detail) : NULL;
+    if (v && v->message.size)
+        snprintf(it->why, sizeof it->why, "%.*s", (int)v->message.size, v->message.data);
+    else snprintf(it->why, sizeof it->why, "status %d", (int)one);
+}
+/* One part of the report: "LABEL: a, b (why), c". */
+static void report_part(pm_msg *d, const upall_item *items, const char *names, int kind, const char *label) {
+    const char *p;
+    int at, first = 1;
+    size_t k = strlen(d->all_report);
+    for (p = names, at = 0; *p && at < d->all_n; at++) {
+        size_t n = strcspn(p, "\n");
+        if (items[at].outcome == kind && k + n + 8 < sizeof d->all_report) {
+            k += (size_t)snprintf(d->all_report + k, sizeof d->all_report - k, "%s%s%.*s",
+                                  first ? (k ? "; " : "") : ", ", first ? label : "", (int)n, p);
+            if (items[at].why[0] && k < sizeof d->all_report)
+                k += (size_t)snprintf(d->all_report + k, sizeof d->all_report - k, " (%s)", items[at].why);
+            first = 0;
+        }
+        if (k >= sizeof d->all_report) { d->all_report[sizeof d->all_report - 1] = 0; return; }
+        p += n;
+        if (*p) p++;
+    }
+}
 typedef struct {
     upall_item *item;
     apkg_digest baseline;
@@ -172,7 +200,7 @@ static apkg_status upgrade_all(job *j, const apkg_observer *observer,
     upall_text t = {0};
     upall_item *items;
     apkg_digest expected;
-    int at, advanced = 0;
+    int at, advanced = 0, carried_out = 0;
     t.j = j;
     for (p = names; *p; p++) if (*p == '\n') d->all_n++;
     if (p != names && p[-1] != '\n') d->all_n++;
@@ -202,6 +230,8 @@ static apkg_status upgrade_all(job *j, const apkg_observer *observer,
                 else snprintf(line, sizeof line, "refused (status %d)", (int)one);
                 if (upall_add(&t, PM_PLAN_SECTION_OPEN, j->common_current, PM_PLAN_REFUSED PM_PLAN_SECTION_CLOSE "\n") ||
                     upall_add(&t, line, "\n", "")) code = APKG_NOMEM;
+                items[at].outcome = UP_FAILED;
+                why_of(&items[at], one, detail);
                 if (!d->all_failed++) {
                     snprintf(d->all_first, sizeof d->all_first, "%s", j->common_current);
                     failure = one; *first = detail; detail = NULL;
@@ -222,10 +252,12 @@ static apkg_status upgrade_all(job *j, const apkg_observer *observer,
     FreeVec(t.text);
     expected = t.baseline;
     j->common_pass = 2;
+    carried_out = !code;
     for (p = names, at = 0; !code && *p; at++) {
         size_t n = strcspn(p, "\n");
         if (j->cancel) { d->all_stopped = 1; break; }
         if (n && n < sizeof j->common_current && items[at].planned) {
+            items[at].outcome = UP_NOT_REACHED;
             apkg_result *result = NULL;
             apkg_error *detail = NULL;
             upall_check check = {0};
@@ -241,9 +273,12 @@ static apkg_status upgrade_all(job *j, const apkg_observer *observer,
                     advanced = 1;
                 }
                 d->all_done++;
+                items[at].outcome = UP_UPDATED;
             }
             else if (one == APKG_CANCELLED && j->cancel) { d->all_stopped = 1; apkg_error_free(detail); detail = NULL; }
             else {
+                items[at].outcome = one == APKG_CANCELLED && check.changed ? UP_CHANGED : UP_FAILED;
+                if (items[at].outcome == UP_FAILED) why_of(&items[at], one, detail);
                 if (one == APKG_CANCELLED && check.changed) {
                     /* Not the plan the user accepted: refused, not cancelled. */
                     apkg_error_free(detail); detail = NULL;
@@ -272,6 +307,16 @@ static apkg_status upgrade_all(job *j, const apkg_observer *observer,
        still reported as a whole by the counts. */
     if (code == APKG_CANCELLED && !d->all_stopped) d->all_stopped = 1;
     j->common_current[0] = 0;
+    /* Planned items the second pass never reached, after a stop; after a
+       decline nothing was meant to be carried out. */
+    for (at = 0; at < d->all_n; at++)
+        if (items[at].planned && items[at].outcome == UP_CURRENT && carried_out && d->all_stopped)
+            items[at].outcome = UP_NOT_REACHED;
+    d->all_report[0] = 0;
+    report_part(d, items, names, UP_UPDATED, "updated: ");
+    report_part(d, items, names, UP_FAILED, "not updated, try again: ");
+    report_part(d, items, names, UP_CHANGED, "changed since it was shown, run Update all again to confirm: ");
+    report_part(d, items, names, UP_NOT_REACHED, "not reached after the stop: ");
     for (at = 0; at < d->all_n; at++) FreeVec(items[at].shown);
     FreeVec(items);
     return code ? code : failure;

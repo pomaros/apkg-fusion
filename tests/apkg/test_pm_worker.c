@@ -373,8 +373,8 @@ int main(int argc, char **argv) {
         running = &j;
         choice = atoi(argv[4]);
         pm_common_install(&j, &error);
-        printf("status %d previews %d n %d done %d failed %d stopped %d first %s\n", final.common_status, previews,
-               final.all_n, final.all_done, final.all_failed, final.all_stopped, final.all_first);
+        printf("status %d previews %d n %d done %d failed %d stopped %d first %s\nreport %s\n", final.common_status, previews,
+               final.all_n, final.all_done, final.all_failed, final.all_stopped, final.all_first, final.all_report);
         FreeVec(final.common_record);
         assert(allocations == 0);
         return 0;

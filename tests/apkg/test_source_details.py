@@ -166,6 +166,106 @@ class UpdateAll(unittest.TestCase):
             self.assertEqual(self.versions(s), {'app': '2.0', 'provider': '1.3', 'tool': '1.1'})
             self.assertIn('status 0 previews 0 n 2 done 0 failed 0', self.worker(s, 'app,tool', 1))
 
+    def paused(self, s, names, between):
+        """Update all with a pause after the preview: `between` runs while
+        the user reads the plan; then the user proceeds."""
+        with subprocess.Popen([clients.WORKER, s.root, names, '57', '58'],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+            try:
+                for line in proc.stdout:
+                    if line.startswith('Waiting for batch confirmation'):
+                        break
+                else:
+                    self.fail('missing confirmation')
+                between()
+                out, _ = proc.communicate('y', timeout=120)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        return out
+
+    def three_apps(self, d):
+        s = Sources(Path(d))
+        s.offer(s.main, 'app', '1.0', b'app1')
+        s.offer(s.main, 'tool', '1.0', b'tool1')
+        s.offer(s.extra, 'client', '1.0', b'client1')
+        s.add_both(self)
+        for name in ('app', 'tool', 'client'):
+            self.assertEqual(confirmed('source-install', s.root, name).returncode, 0)
+        s.offer(s.main, 'app', '2.0', b'app2')
+        s.offer(s.main, 'tool', '2.0', b'tool2')
+        s.offer(s.extra, 'client', '2.0', b'client2')
+        self.assertEqual(cli('source-refresh', s.root).returncode, 0)
+        return s
+
+    def test_newer_version_after_approval_is_not_installed_unshown(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = self.three_apps(d)
+            # The source republished after the plan was shown: what comes from
+            # it is shown again before it is installed, even app 2.0, whose
+            # bytes did not change. client, from the other source, goes on.
+            out = self.paused(s, 'app,tool,client', lambda: s.offer(s.main, 'tool', '3.0', b'tool3'))
+            self.assertIn('n 3 done 1 failed 2', out)
+            self.assertIn('updated: client', out)
+            self.assertIn('changed since it was shown, run Update all again to confirm: app, tool', out)
+            self.assertEqual(self.versions(s), {'app': '1.0', 'tool': '1.0', 'client': '2.0'})
+            out = self.worker(s, 'app,tool,client', 1)
+            self.assertIn('updated: app, tool', out)
+            self.assertEqual(self.versions(s), {'app': '2.0', 'tool': '3.0', 'client': '2.0'})
+
+    def test_unreachable_source_after_approval_leaves_the_others_updated(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = self.three_apps(d)
+            moved = Path(d) / 'extra-away'
+            out = self.paused(s, 'app,tool,client', lambda: s.extra.rename(moved))
+            self.assertIn('n 3 done 2 failed 1', out)
+            self.assertIn('updated: app, tool', out)
+            self.assertIn('not updated, try again: client (', out)
+            self.assertEqual(self.versions(s), {'app': '2.0', 'tool': '2.0', 'client': '1.0'})
+            moved.rename(s.extra)
+            out = self.worker(s, 'app,tool,client', 1)
+            self.assertIn('done 1 failed 0', out)
+            self.assertIn('updated: client', out)
+            self.assertEqual(self.versions(s), {'app': '2.0', 'tool': '2.0', 'client': '2.0'})
+
+    def test_download_cut_off_leaves_that_one_to_try_again(self):
+        from test_http_channel import serve
+        from test_sources import OTHER
+        from test_channel import CHANNEL
+        with tempfile.TemporaryDirectory() as d:
+            s = Sources(Path(d))
+            s.offer(s.main, 'app', '1.0', b'app1')
+            s.offer(s.extra, 'client', '1.0', b'client1')
+            with serve(s.extra) as (url, server):
+                self.assertEqual(confirmed('source-add', s.root, 'main', s.main, CHANNEL).returncode, 0)
+                result = confirmed('source-add', s.root, 'extra', url, OTHER)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                for name in ('app', 'client'):
+                    self.assertEqual(confirmed('source-install', s.root, name).returncode, 0)
+                s.offer(s.main, 'app', '2.0', b'app2')
+                s.offer(s.extra, 'client', '2.0', b'client2' * 4096)
+                self.assertEqual(cli('source-refresh', s.root).returncode, 0)
+                # The connection drops halfway through client's archive.
+                server.mode = 'short'
+                out = self.worker(s, 'app,client', 1)
+                self.assertIn('done 1 failed 1', out)
+                self.assertIn('updated: app', out)
+                self.assertIn('not updated, try again: client (', out)
+                self.assertEqual(self.versions(s), {'app': '2.0', 'client': '1.0'})
+                server.mode = 'normal'
+                out = self.worker(s, 'app,client', 1)
+                self.assertIn('updated: client', out)
+                self.assertEqual(self.versions(s), {'app': '2.0', 'client': '2.0'})
+
+    def test_declined_update_all_changes_nothing_and_reports_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = self.three_apps(d)
+            before = (s.root / '.apkg/state').read_bytes()
+            out = self.worker(s, 'app,tool,client', 0)
+            self.assertIn('done 0 failed 0', out)
+            self.assertIn('report \n', out)
+            self.assertEqual((s.root / '.apkg/state').read_bytes(), before)
+
     def test_shared_dependency_upgraded_once_for_two_updates(self):
         """Both updates need the same newer provider: the first item
         upgrades it, the second must still be carried out, not refused

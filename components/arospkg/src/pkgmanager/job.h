@@ -151,6 +151,10 @@ typedef struct pm_msg_s {
        failure's name, and whether a cancel stopped the rest. */
     int            all_n, all_done, all_failed, all_stopped;
     char           all_first[256];
+    /* What happened to each name, for the user: updated, not updated and
+       why (to try again), changed since it was shown (to confirm again),
+       not reached after a stop. Names already current are left out. */
+    char           all_report[640];
     /* PM_COMMON_PROGRESS: the engine event's unit and subject, and under
        Update all which name of how many, in which pass (1 planning, 2
        carrying out). */

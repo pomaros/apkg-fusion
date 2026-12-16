@@ -1619,12 +1619,17 @@ static int on_message(pm_msg *m)
                 k = (size_t)snprintf(line, sizeof line, "every installed application is current");
             else k = (size_t)snprintf(line, sizeof line, "updated %d of %d application%s", m->all_done, m->all_n,
                                       m->all_n == 1 ? "" : "s");
-            if (!declined && m->all_failed && k < sizeof line)
+            if (!declined && m->all_report[0] && k < sizeof line)
+                /* Each name and what happened to it: updated, not updated
+                   and why, changed since shown, not reached. */
+                k += (size_t)snprintf(line + k, sizeof line - k, " - %s", m->all_report);
+            else if (!declined && m->all_failed && k < sizeof line)
                 k += (size_t)snprintf(line + k, sizeof line - k, "; %d could not be updated, the first %s: %s", m->all_failed,
                                       m->all_first, why);
             if (!declined && m->all_stopped && k < sizeof line)
                 k += (size_t)snprintf(line + k, sizeof line - k, "; stopped, the rest is as it was");
-            if (m->note[0] && k < sizeof line) snprintf(line + k, sizeof line - k, " (%s)", m->note);
+            if (m->note[0] && !m->all_report[0] && k < sizeof line) snprintf(line + k, sizeof line - k, " (%s)", m->note);
+            if (!declined && m->all_report[0]) logline("update all: %s", m->all_report);
             ok = !m->all_failed;
             if (m->all_stopped || declined) todo[0] = 0;
         } else if (kind == JOB_CHECK_RELEASE || kind == JOB_COMMON_SELF_UPDATE) {
