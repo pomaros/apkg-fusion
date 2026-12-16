@@ -217,7 +217,7 @@ static int apkg_main(int argc, char **argv) {
             "POLICY "
             "[--yes] | install ROOT "
             "PACKAGE-DIRECTORY [--takeover] [--confirm "
-            "DIGEST]\nadopt-set ROOT MANIFEST [--json | --confirm DIGEST]\nadopt ROOT ARTIFACT --evidence FILE [--confirm DIGEST]\nremove|repair ROOT NAME | upgrade ROOT PACKAGE-DIRECTORY [--takeover] "
+            "DIGEST]\nadopt-set ROOT MANIFEST [--json | --confirm DIGEST]\nadopt ROOT ARTIFACT --evidence FILE [--confirm DIGEST]\nremove|repair ROOT NAME [--yes | --confirm DIGEST] | upgrade ROOT PACKAGE-DIRECTORY [--takeover] "
             "| rollback ROOT HISTORY | rollback-last ROOT NAME|-\nresolve ROOT PACKAGE-DIRECTORY [--pool "
             "DIRECTORY] [--takeover] [--confirm DIGEST]\nlist|show ROOT [MATCH] | info ROOT NAME [FIELD] | requirements ROOT ENDPOINT CHANNEL-ID NAME | verify ROOT NAME | "
             "bundle-check|run-bundle FOLDER TARGET\nsource-inventory FOLDER | "
@@ -914,8 +914,15 @@ static int apkg_main(int argc, char **argv) {
         if (argc < 4)
             goto done;
         const char *pool = NULL;
-        int takeover = 0;
+        int takeover = 0, yes = 0;
         for (int i = 4; i < argc; i += 2) {
+            /* --yes: approve the plan without a second run (scripts). */
+            if (!strcmp(argv[i], "--yes") && !yes && !confirmation &&
+                (!strcmp(argv[1], "repair") || !strcmp(argv[1], "remove"))) {
+                yes = 1;
+                i--;
+                continue;
+            }
             if (!strcmp(argv[i], "--takeover") && !takeover &&
                 (!strcmp(argv[1], "upgrade") || !strcmp(argv[1], "resolve"))) {
                 takeover = 1;
@@ -945,8 +952,8 @@ static int apkg_main(int argc, char **argv) {
         code = takeover ? request(action, argv[2], argv[3], pool, 0, 1,
                                   confirmation, &r, &e)
                         : apkg_client_apply(action, argv[2], argv[3], pool,
-                                            confirm, (void *)confirmation, NULL,
-                                            &r, &e);
+                                            yes ? approve_all : confirm,
+                                            (void *)confirmation, NULL, &r, &e);
         goto done;
     }
     if (!strcmp(argv[1], "install")) {
