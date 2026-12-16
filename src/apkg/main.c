@@ -219,7 +219,7 @@ static int apkg_main(int argc, char **argv) {
             "PACKAGE-DIRECTORY [--takeover] [--confirm "
             "DIGEST]\nadopt-set ROOT MANIFEST [--json | --confirm DIGEST]\nadopt ROOT ARTIFACT --evidence FILE [--confirm DIGEST]\nremove|repair ROOT NAME [--yes | --confirm DIGEST] | upgrade ROOT PACKAGE-DIRECTORY [--takeover] "
             "| rollback ROOT HISTORY | rollback-last ROOT NAME|-\nresolve ROOT PACKAGE-DIRECTORY [--pool "
-            "DIRECTORY] [--takeover] [--confirm DIGEST]\nlist|show ROOT [MATCH] | info ROOT NAME [FIELD] | requirements ROOT ENDPOINT CHANNEL-ID NAME | verify ROOT NAME | "
+            "DIRECTORY] [--takeover] [--confirm DIGEST]\nlist|show ROOT [MATCH] | info ROOT NAME [FIELD] | requirements ROOT ENDPOINT CHANNEL-ID NAME | verify ROOT NAME [--strict] | "
             "bundle-check|run-bundle FOLDER TARGET\nsource-inventory FOLDER | "
             "source-entry PATH | "
             "channel-inspect|channel-open|channel-updates ROOT ENDPOINT CHANNEL-ID "
@@ -866,9 +866,28 @@ static int apkg_main(int argc, char **argv) {
         goto done;
     }
     if (!strcmp(argv[1], "verify")) {
-        if (argc != 4) goto done;
+        /* --strict: a changed or missing file is a failure (scripts); an
+         * edited configuration file is not. */
+        int strict = argc == 5 && !strcmp(argv[4], "--strict");
+        if (argc != 4 && !strict) goto done;
         code = apkg_client_verify(argv[2], argv[3], NULL, &text, &e);
-        if (!code) puts(text);
+        if (!code) {
+            puts(text);
+            for (const char *line = text; strict && line && *line;) {
+                const char *end = strchr(line, '\n');
+                size_t n = end ? (size_t)(end - line) : strlen(line);
+                static const char config[] = " [configuration]";
+                int changed = n > 8 && !strncmp(line, "changed ", 8) &&
+                              strspn(line + 8, "0123456789") != n - 8;
+                int missing = n > 8 && !strncmp(line, "missing ", 8) &&
+                              strspn(line + 8, "0123456789") != n - 8;
+                if (missing || (changed && !(n >= sizeof config - 1 &&
+                                             !strncmp(line + n - (sizeof config - 1),
+                                                      config, sizeof config - 1))))
+                    code = APKG_CONFLICT;
+                line = end ? end + 1 : NULL;
+            }
+        }
         goto done;
     }
     if (!strcmp(argv[1], "requirements")) {
