@@ -12,8 +12,16 @@ static int create_worker(pthread_t *thread, const pthread_attr_t *attr,
 #define pthread_create create_worker
 #include "../../components/arospkg/src/pkgmanager/worker.c"
 #undef pthread_create
-static int allocations, posts, common_calls;
+static int allocations, posts, common_calls, net_ends;
 static job *active_job;
+static pthread_t main_thread;
+/* The worker ends its own network use, in its own thread, before it says
+   it is done: on AROS a socket base belongs to the task that opened it. */
+void pkg_net_task_end(void) {
+    assert(!pthread_equal(pthread_self(), main_thread));
+    assert(posts == 0);
+    net_ends++;
+}
 void *AllocVec(size_t size, unsigned flags) {
     void *p = flags & MEMF_CLEAR ? calloc(1, size) : malloc(size);
     if (p) allocations++;
@@ -45,15 +53,16 @@ void PutMsg(struct MsgPort *port, struct Message *message) {
     posts++; FreeVec(m);
 }
 int main(void) {
+    main_thread = pthread_self();
     assert(job_for_common_rexx(RXC_ROLLBACK) == JOB_ROLLBACK);
     for (int kind = JOB_NONE; kind <= JOB_COMMON_SOURCE_LIST + 1; kind++) {
         job j = {0}; j.kind = (job_kind)kind; j.seq = kind + 1;
         memset(j.id, 'x', 255); j.id[255] = 0;
         strcpy(j.root, "must-not-open-an-imported-root"); active_job = &j;
-        posts = common_calls = 0;
+        posts = common_calls = net_ends = 0;
         assert(job_start(&j) == 0);
         assert(job_wait_gone(100, NULL) == 0);
-        assert(posts == 1 && allocations == 0);
+        assert(posts == 1 && net_ends == 1 && allocations == 0);
     }
     job j = {0}; active_job = &j; fail_thread = 1;
     assert(job_start(&j) == -1 && !j.running && !j.done && allocations == 0);

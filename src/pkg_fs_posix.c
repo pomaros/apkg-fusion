@@ -1271,6 +1271,15 @@ static void net_stop(void)
 static int net_start(char *err, size_t errlen)
 {
     static int registered;
+    /* A base is good only in the task that opened it: its signal and its
+     * sockets are that task's. A program whose network work moves between
+     * tasks (PkgManager's worker, one per operation) ends each with
+     * pkg_net_task_end; a base left by another task is refused here rather
+     * than used, which stalled every transfer after the first. */
+    if (SocketBase != NULL && net_task != FindTask(NULL)) {
+        snprintf(err, errlen, "the network was opened by another task of this program and not closed by it");
+        return -1;
+    }
     if (SocketBase != NULL)
         return 0;
     SocketBase = OpenLibrary((CONST_STRPTR)"bsdsocket.library", 3);
@@ -1822,6 +1831,15 @@ void pkg_net_idle_close(void)
         conn_drop(&pool[i]);
 }
 
+void pkg_net_task_end(void)
+{
+#if defined(__AROS__)
+    net_stop();                         /* only when this task opened the base */
+#else
+    pkg_net_idle_close();
+#endif
+}
+
 /* The connection for this request: the one already open to this host, or a
  * new one. *reused says which, so a failure before the response can be told
  * from a server that is not there. */
@@ -2315,4 +2333,9 @@ int pkg_net_get(const char *url, const char *dest, char *err, size_t errlen)
     return rc;
 }
 
+#else
+/* No network in this build: nothing is held by any task. */
+void pkg_net_task_end(void)
+{
+}
 #endif /* !PKG_FS_LOCAL_ONLY */

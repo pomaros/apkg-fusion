@@ -422,7 +422,7 @@ test-apkg-http-client: build/libapkg-test-client.dylib build/apkg build/apkg-cor
 test-apkg-aside: test-apkg
 	APKG_TEST_REPLACE_ASIDE=1 python3 -m unittest discover -s tests/apkg
 
-build/test_pm_dispatch: tests/apkg/test_pm_dispatch.c components/arospkg/src/pkgmanager/worker.c components/arospkg/src/pkgmanager/job.h components/arospkg/src/pkgmanager/common_catalogue.h components/arospkg/src/pkgmanager/rexxcmd.h include/apkg.h include/apkg_client.h $(wildcard tests/pm_stubs/proto/*.h tests/pm_stubs/exec/*.h tests/pm_stubs/dos/*.h)
+build/test_pm_dispatch: tests/apkg/test_pm_dispatch.c components/arospkg/src/pkgmanager/worker.c include/pkg_fs.h components/arospkg/src/pkgmanager/job.h components/arospkg/src/pkgmanager/common_catalogue.h components/arospkg/src/pkgmanager/rexxcmd.h include/apkg.h include/apkg_client.h $(wildcard tests/pm_stubs/proto/*.h tests/pm_stubs/exec/*.h tests/pm_stubs/dos/*.h)
 	@mkdir -p build
 	$(CC) -std=c99 -Wall -Wextra -Werror -O1 -DAPKG_FUSION -pthread -Iinclude -Itests/pm_stubs tests/apkg/test_pm_dispatch.c -o $@
 

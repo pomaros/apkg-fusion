@@ -629,6 +629,10 @@ void pkg_net_idle_close(void)
 {
 }
 
+void pkg_net_task_end(void)
+{
+}
+
 int pkg_fs_random_typed(void *buf, size_t len)
 {
     (void)buf; (void)len;

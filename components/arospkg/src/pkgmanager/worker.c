@@ -9,6 +9,7 @@
  * never touches a MUI object: the callback copies the event into a message
  * and the window's own loop does the drawing. */
 #include "job.h"
+#include "pkg_fs.h"
 #include "../libpkg/util.h"
 #include <stdio.h>
 #include <proto/exec.h>
@@ -188,6 +189,14 @@ static void worker_main(void)
 
 #endif
 
+#ifdef APKG_FUSION
+    /* This worker's network is its own: bsdsocket.library gives each task
+       that opens it a base of its own, with its signal and sockets. Closed
+       here, by this task, so the next operation's worker opens its own
+       instead of using one whose task has ended (every transfer after the
+       first stalled). */
+    pkg_net_task_end();
+#endif
     m = j->done;
     m->kind = PM_DONE;
     m->seq = j->seq;
