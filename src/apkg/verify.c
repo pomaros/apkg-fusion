@@ -94,6 +94,14 @@ static int same(const ak_json *expected, int x, const ak_json *live, int y) {
 apkg_status apkg_client_verify(const char *root, const char *name,
                                const apkg_observer *observer, char **out,
                                apkg_error **error) {
+    return apkg_client_verify_summary(root, name, observer, out, NULL, error);
+}
+apkg_status apkg_client_verify_summary(const char *root, const char *name,
+                                       const apkg_observer *observer,
+                                       char **out, apkg_verify_summary *sum,
+                                       apkg_error **error) {
+    if (sum)
+        memset(sum, 0, sizeof *sum);
     if (error)
         *error = NULL;
     if (!out)
@@ -114,7 +122,7 @@ apkg_status apkg_client_verify(const char *root, const char *name,
     path_index expected_index = {0}, live_index = {0};
     char *tree = NULL, path[AK_PATH];
     ak_identity identity;
-    uint64_t ok = 0, changed = 0, missing = 0, unknown = 0;
+    uint64_t ok = 0, changed = 0, edited = 0, missing = 0, unknown = 0;
     apkg_status code = ak_cancelled(observer)
                            ? APKG_CANCELLED
                            : apkg_open(&options, &ctx, error);
@@ -181,6 +189,10 @@ apkg_status apkg_client_verify(const char *root, const char *name,
                        counts[0], counts[1], counts[2], counts[3],
                        rows.data ? rows.data : "");
             code = report.bad ? (apkg_status)report.bad : APKG_OK;
+            ok = counts[0];
+            changed = counts[1];
+            edited = counts[2];
+            missing = counts[3];
         }
         goto finish;
     }
@@ -221,17 +233,18 @@ apkg_status apkg_client_verify(const char *root, const char *name,
             break;
         }
         const char *state = at < 0 ? "missing" : equal ? "ok" : "changed";
+        int config = ak_equal(&expected, ak_member(&expected, (int)i, "config"),
+                              "preserve");
         if (at < 0)
             missing++;
         else if (equal)
             ok++;
+        else if (config)
+            edited++; /* still reported as "changed ... [configuration]" */
         else
             changed++;
         ak_buf_add(&rows, "%s %s%s\n", state, relative,
-                   ak_equal(&expected, ak_member(&expected, (int)i, "config"),
-                            "preserve")
-                       ? " [configuration]"
-                       : "");
+                   config ? " [configuration]" : "");
     }
     for (size_t i = actual < 0 ? 0 : (size_t)actual + 1;
          !code && actual >= 0 && i < live.tokens[actual].next;
@@ -272,13 +285,21 @@ apkg_status apkg_client_verify(const char *root, const char *name,
                    view->author_trust == APKG_TRUST_ACCEPTED  ? "accepted"
                    : view->author_trust == APKG_TRUST_UNKNOWN ? "none"
                                                               : "rejected",
-                   ok, changed, missing, unknown, rows.data ? rows.data : "");
+                   ok, changed + edited, missing, unknown,
+                   rows.data ? rows.data : "");
         code = report.bad ? (apkg_status)report.bad : APKG_OK;
     }
 finish:
     if (!code) {
         *out = report.data;
         report.data = NULL;
+        if (sum) {
+            sum->ok = ok;
+            sum->changed = changed;
+            sum->edited = edited;
+            sum->missing = missing;
+            sum->unknown = unknown;
+        }
     } else if (error && !*error) {
         if (code == APKG_LIMIT && ctx)
             ak_limit_fail(ctx, error, "the verification report or file list",

@@ -445,6 +445,19 @@ apkg_status apkg_client_system_source_get(const char *root, int json,
  * comparisons. Return text with apkg_client_text_free. */
 apkg_status apkg_client_verify(const char *root, const char *name,
     const apkg_observer *, char **report, apkg_error **);
+/* The same check with its result as counts, for callers that decide on it
+ * (apkg verify --strict, an installer). A status other than APKG_OK means
+ * the check itself did not complete; the counts then are zero. Files of the
+ * signed list are ok, changed or missing; a changed file declared as
+ * configuration is counted as edited, not changed. Unknown files are in the
+ * package's drawer but not in its list (an application's own data); a
+ * system package has none, its neighbours are not its files. */
+typedef struct {
+    uint64_t ok, changed, edited, missing, unknown;
+} apkg_verify_summary;
+apkg_status apkg_client_verify_summary(const char *root, const char *name,
+    const apkg_observer *, char **report, apkg_verify_summary *,
+    apkg_error **);
 /* Bundle inspection/launch requires no registration and mutates no root. */
 apkg_status apkg_bundle_check(const char *folder, const char *target, char **,
                               apkg_error **);

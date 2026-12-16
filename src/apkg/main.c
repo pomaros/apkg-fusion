@@ -870,23 +870,12 @@ static int apkg_main(int argc, char **argv) {
          * edited configuration file is not. */
         int strict = argc == 5 && !strcmp(argv[4], "--strict");
         if (argc != 4 && !strict) goto done;
-        code = apkg_client_verify(argv[2], argv[3], NULL, &text, &e);
+        apkg_verify_summary sum;
+        code = apkg_client_verify_summary(argv[2], argv[3], NULL, &text, &sum, &e);
         if (!code) {
             puts(text);
-            for (const char *line = text; strict && line && *line;) {
-                const char *end = strchr(line, '\n');
-                size_t n = end ? (size_t)(end - line) : strlen(line);
-                static const char config[] = " [configuration]";
-                int changed = n > 8 && !strncmp(line, "changed ", 8) &&
-                              strspn(line + 8, "0123456789") != n - 8;
-                int missing = n > 8 && !strncmp(line, "missing ", 8) &&
-                              strspn(line + 8, "0123456789") != n - 8;
-                if (missing || (changed && !(n >= sizeof config - 1 &&
-                                             !strncmp(line + n - (sizeof config - 1),
-                                                      config, sizeof config - 1))))
-                    code = APKG_CONFLICT;
-                line = end ? end + 1 : NULL;
-            }
+            if (strict && (sum.changed || sum.missing))
+                code = APKG_CONFLICT;
         }
         goto done;
     }
