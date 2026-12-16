@@ -60,7 +60,7 @@
 
 enum { ID_SEARCH = 1, ID_INSTALL, ID_REMOVE, ID_UPDATE, ID_CANCEL, ID_SELECT, ID_FILTER,
        ID_UPGRADE, ID_ROLLBACK, ID_PROCEED, ID_DECLINE, ID_ABOUT, ID_ABOUT_CLOSE, ID_OPEN, ID_RUN, ID_VERIFY,
-       ID_CHECK, ID_SELFUPDATE, ID_MAIN, ID_DETAILS, ID_BACK, ID_QUIT, ID_ROWCLICK, ID_ROWDOUBLE, ID_ONLYINST,
+       ID_SYSUPDATES, ID_MAIN, ID_DETAILS, ID_BACK, ID_QUIT, ID_ROWCLICK, ID_ROWDOUBLE, ID_ONLYINST,
        ID_UPGRADEALL, ID_PREFS, ID_PREFS_CLOSE, ID_SRC_SELECT, ID_SRC_CLICK, ID_SRC_DOUBLE, ID_SRC_ADD,
        ID_SRC_REMOVE, ID_SRC_TOGGLE, ID_SRC_REFRESH, ID_SYS_SET, ID_ADD_OK, ID_ADD_CANCEL, ID_TECH,
        ID_PREV, ID_NEXT };
@@ -72,10 +72,10 @@ static Object *app, *win, *menus, *str_search, *lst_side, *lst_sidelist, *txt_vi
               *win_confirm, *btn_proceed, *btn_decline, *btn_tech,
               /* The page's pictures: the icon, and the screenshots in a strip */
               *pic_icon2, *pic_car[PM_SHOTS], *grp_car, *virt_car, *grp_carnav, *btn_prev, *btn_next, *txt_caption,
-              *win_about, *btn_about_close, *btn_check, *btn_selfupdate,
+              *win_about, *btn_about_close, *btn_sysupdates,
               *pg_main, *reg_page, *txt_name, *txt_name2, *txt_facts, *txt_sum2, *txt_facts2,
               /* Preferences: Software Sources and System Updates */
-              *win_prefs, *lst_src, *lst_srclist, *btn_src_add, *btn_src_remove, *btn_src_toggle,
+              *win_prefs, *reg_prefs, *lst_src, *lst_srclist, *btn_src_add, *btn_src_remove, *btn_src_toggle,
               *btn_src_refresh, *btn_prefs_close, *txt_sys, *cyc_sys, *btn_sys_set,
               /* Add a source */
               *win_add, *str_add_name, *str_add_url, *str_add_id, *btn_add_ok, *btn_add_cancel;
@@ -964,8 +964,6 @@ static void prefs_busy(void);
 
 static void busy(int on)
 {
-    SetAttrs(btn_check,   MUIA_Disabled, on, TAG_DONE);
-    SetAttrs(btn_selfupdate, MUIA_Disabled, on, TAG_DONE);
     SetAttrs(btn_cancel,  MUIA_Disabled, TRUE, TAG_DONE);
     SetAttrs(gauge, MUIA_Gauge_Current, 0, MUIA_Gauge_InfoText, (IPTR)(on ? "starting" : ""), TAG_DONE);
     SetAttrs(grp_progress, MUIA_ShowMe, on, TAG_DONE);
@@ -1289,34 +1287,6 @@ static void about_text(const char *raw)
     lk_begin(LK_RELEASE);
     lk_add(LK_RELEASE, raw, NULL, 0);
     lk_end(LK_RELEASE);
-}
-
-/* The Software Source that offers arospkg: the update of this PkgManager
-   comes from where the catalogue says it is. */
-static int arospkg_source(job_args *ja)
-{
-    int i;
-    for (i = 0; i < apps.n; i++)
-        if (!strcmp(apps.v[i].name, "arospkg") && apps.v[i].source[0]) {
-            const pm_source *s = pm_sources_find(&srcs, apps.v[i].source);
-            if (!s) return -1;
-            ja->endpoint = s->endpoint; ja->channel = s->channel;
-            return 0;
-        }
-    return -1;
-}
-
-static void su_begin(int check_only)
-{
-    job_args ja;
-    memset(&ja, 0, sizeof ja);
-    if (arospkg_source(&ja) != 0) {
-        about_text("No enabled Software Source offers arospkg. Add or enable the source that publishes it in Settings > Preferences.");
-        status("no enabled Software Source offers arospkg");
-        return;
-    }
-    if (!self_program[0]) { about_text("This PkgManager's own file could not be named; update it from a Shell: apkg self-update"); return; }
-    begin_args(check_only ? JOB_CHECK_RELEASE : JOB_COMMON_SELF_UPDATE, &ja, "window");
 }
 
 /* ------------------------------------------------------- preferences */
@@ -1675,11 +1645,6 @@ static int on_message(pm_msg *m)
             if (ok) snprintf(line, sizeof line, "%s %s", past, name);
             else if (code == APKG_CANCELLED) snprintf(line, sizeof line, "%s", cur.common_decision < 0 ? "nothing changed" : "cancelled; nothing was changed");
             else snprintf(line, sizeof line, "cannot %s %s: %s", verb, name, why);
-            if (ok && kind == JOB_COMMON_SOURCE_INSTALL && !strcmp(name, "arospkg") && m->common_outcome == APKG_COMMITTED) {
-                size_t k = strlen(line);
-                snprintf(line + k, sizeof line - k, "; close PkgManager and start it again to use the new version");
-                restart = PM_RESTART_PROGRAM;
-            }
         }
         if (m->common_outcome == APKG_NEEDS_RECOVERY) {
             snprintf(line, sizeof line, "the operation needs recovery; nothing else is done until it is recovered");
@@ -2349,8 +2314,7 @@ static int real_main(int argc, char **argv)
                 Child, lk_view(LK_ABOUT, 11, 0, 50),
                 Child, lk_view(LK_RELEASE, 6, LK_V_FRAME, 46),
                 Child, (HGroup,
-                    Child, (btn_check = SimpleButton("Check for a newer version")),
-                    Child, (btn_selfupdate = SimpleButton("Update arospkg")),
+                    Child, (btn_sysupdates = SimpleButton("System Updates...")),
                     Child, (btn_about_close = SimpleButton("Close")),
                 End),
             End),
@@ -2374,7 +2338,7 @@ static int real_main(int argc, char **argv)
             MUIA_Window_ID,    MAKE_ID('P','K','G','P'),
             MUIA_Window_Width, 620,
             WindowContents, (VGroup,
-                Child, (RegisterGroup(prefs_pages),
+                Child, (reg_prefs = RegisterGroup(prefs_pages),
                     MUIA_CycleChain, 1,
                     Child, (VGroup,
                         Child, (lst_src = ListviewObject,
@@ -2453,7 +2417,7 @@ static int real_main(int argc, char **argv)
     lk_add_field(LK_ABOUT, "Project website", AROSPKG_HOMEPAGE);
     lk_add(LK_ABOUT, "\n\n" AROSPKG_ABOUT_TAIL, NULL, 0);
     lk_end(LK_ABOUT);
-    about_text("Check for a newer version asks the Software Source that offers arospkg; Update arospkg installs it.");
+    about_text("PkgManager and apkg are part of the system. They are updated with it, from the source chosen in Preferences > System Updates.");
 
 #define NOTIFY_PRESS(o, id) DoMethod(o, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)app, 2, MUIM_Application_ReturnID, id)
     DoMethod(win, MUIM_Notify, MUIA_Window_CloseRequest, TRUE, (IPTR)app, 2, MUIM_Application_ReturnID, MUIV_Application_ReturnID_Quit);
@@ -2465,8 +2429,7 @@ static int real_main(int argc, char **argv)
     DoMethod(lst_list, MUIM_Notify, MUIA_Listview_DoubleClick, TRUE, (IPTR)app, 2, MUIM_Application_ReturnID, ID_ROWDOUBLE);
     DoMethod(lst, MUIM_Notify, MUIA_List_Active, MUIV_EveryTime, (IPTR)app, 2, MUIM_Application_ReturnID, ID_SELECT);
     NOTIFY_PRESS(btn_about_close, ID_ABOUT_CLOSE);
-    NOTIFY_PRESS(btn_check, ID_CHECK);
-    NOTIFY_PRESS(btn_selfupdate, ID_SELFUPDATE);
+    NOTIFY_PRESS(btn_sysupdates, ID_SYSUPDATES);
     DoMethod(win_about, MUIM_Notify, MUIA_Window_CloseRequest, TRUE, (IPTR)app, 2, MUIM_Application_ReturnID, ID_ABOUT_CLOSE);
     NOTIFY_PRESS(btn_main2, ID_MAIN);
     NOTIFY_PRESS(btn_remove2, ID_REMOVE);
@@ -2617,8 +2580,12 @@ static int real_main(int argc, char **argv)
         case ID_RUN:     { pm_app *a = selected(); if (a && can.run) begin(JOB_RUN, a->name, "window"); } break;
         case ID_VERIFY:  { pm_app *a = selected(); if (a && can.verify) begin(JOB_VERIFY, a->name, "window"); } break;
         case ID_ROLLBACK:{ pm_app *a = selected(); if (a && can.rollback) begin(JOB_ROLLBACK, a->name, "window"); } break;
-        case ID_CHECK:   if (!busy_now()) su_begin(1); break;
-        case ID_SELFUPDATE: if (!busy_now()) su_begin(0); break;
+        case ID_SYSUPDATES:
+            SetAttrs(win_about, MUIA_Window_Open, FALSE, TAG_DONE);
+            SetAttrs(win_prefs, MUIA_Window_Open, TRUE, MUIA_Window_Activate, TRUE, TAG_DONE);
+            prefs_fill(NULL);
+            SetAttrs(reg_prefs, MUIA_Group_ActivePage, 1, TAG_DONE);
+            break;
         case ID_CANCEL:
             if (in_flight) {
                 cur.cancel = 1;

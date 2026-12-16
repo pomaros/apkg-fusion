@@ -348,9 +348,10 @@ copy carry your `--root`, quoted when needed.
 `self-update --check` lists apkg and PkgManager as installed and the latest
 stable release. `self-update` updates both to that release, keeping the
 previous files as `.old` (or, for arospkg installed as a package, as its
-previous revision). In PkgManager, **About** > **Check for a newer
-version** and then **Update arospkg** do the same; PkgManager closes and
-starts again. A copy such as `C:apkg` is updated with the installation you
+previous revision). PkgManager has no button of its own for this: on a
+system that apkg installed, apkg and PkgManager come with the system
+package, and **About** > **System Updates...** shows where system updates
+come from. A copy such as `C:apkg` is updated with the installation you
 tie it to; apkg asks once, or takes `--drawer` or `--apkg-only`. When the
 latest release has no archive for your machine, `--check` says so and
 nothing changes. [Updating arospkg](../self-update.md) has the details.
