@@ -467,7 +467,8 @@ struct apkg_plan {
     char root[AK_PATH], anchor[AK_PATH];
     ak_identity binding;
     unsigned char session[16];
-    apkg_digest before;
+    apkg_digest before, source_selection;
+    int has_selection;
     int absent;
     char *changes, *before_state, *origins;
     char *requirements; /* system requirement observations, or NULL */
