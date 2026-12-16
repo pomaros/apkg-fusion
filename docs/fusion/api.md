@@ -94,6 +94,8 @@ Later typed query extensions must preserve these lifetimes and snapshot rules.
 ## Budgets and refusal rules
 
 Defaults per context: 16 MiB per serialized object, 64 MiB working memory;
+one record held in memory (descriptor, root state, plan, journal record,
+report) is at most an eighth of the working memory;
 caller may explicitly supply larger budgets subject to representable `size_t`
 and backend capabilities. Resource options must be nonzero after defaults,
 object budget <= memory budget and neither allocation may wrap on 32-bit hosts.

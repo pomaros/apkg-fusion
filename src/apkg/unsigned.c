@@ -93,8 +93,7 @@ apkg_status ak_unsigned_package(apkg_ctx *c, apkg_bytes descriptor,
     *out = NULL;
     if (!c || !descriptor.data)
         return APKG_INVALID;
-    if (descriptor.size > c->object_max ||
-        descriptor.size > c->memory_max / 32)
+    if (descriptor.size > ak_object_limit(c))
         return APKG_LIMIT;
     p = calloc(1, sizeof *p);
     if (!p)

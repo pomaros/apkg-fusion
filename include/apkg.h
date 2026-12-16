@@ -444,7 +444,8 @@ typedef enum {
     APKG_PLAN_CHANNEL_ACCEPT,
     APKG_PLAN_ADOPT,
     APKG_PLAN_POLICY,
-    APKG_PLAN_SOURCES
+    APKG_PLAN_SOURCES,
+    APKG_PLAN_ROOT_RENEW
 } apkg_plan_kind;
 typedef struct {
     apkg_plan_kind kind;
@@ -537,6 +538,14 @@ apkg_status apkg_plan_policy(apkg_ctx *, const apkg_snapshot *,
  * The plan rewrites root state only and grants no key. */
 apkg_status apkg_plan_sources(apkg_ctx *, const apkg_snapshot *,
                               apkg_bytes list, apkg_plan **, apkg_error **);
+/* Give a copied root a new random identity (root_id). Installed records,
+ * trust policy, channel floors, retained observations and the source list
+ * are unchanged; the generation advances as for any committed change. A
+ * root installed from a distribution medium carries the identity the medium
+ * was built with until this runs. Rollback of a transaction committed under
+ * an earlier identity of the same root stays available. */
+apkg_status apkg_plan_root_renew(apkg_ctx *, const apkg_snapshot *,
+                                 apkg_plan **, apkg_error **);
 apkg_status apkg_plan_channel_accept(apkg_ctx *, const apkg_snapshot *,
                                       const apkg_channel *, apkg_plan **,
                                       apkg_error **);

@@ -4,8 +4,7 @@
  * to share locking, publication, durable markers, results and event ownership.
  */
 static size_t change_limit(apkg_ctx *c) {
-    return c->object_max < c->memory_max / 32 ? c->object_max
-                                              : c->memory_max / 32;
+    return ak_object_limit(c);
 }
 static int change_path(char *out, const char *txn, const char *prefix,
                        size_t i) {

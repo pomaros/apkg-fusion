@@ -34,9 +34,15 @@ apkg_status apkg_plan_format(const apkg_plan *p, char **out) {
         return APKG_INVALID;
     if (p->changes)
         return ak_changes_format(p, out);
-    if (p->view.effect_count > (AK_MAX - 4096) / (AK_PATH + 512))
-        return APKG_LIMIT;
-    cap = 4096 + (size_t)p->view.effect_count * (AK_PATH + 512);
+    /* Room for each effect's own line, not for the longest path a line
+     * could hold: a package of many files stays within the bound. */
+    cap = 4096;
+    for (i = 0; i < p->view.effect_count; i++) {
+        size_t line = p->effects[i].destination.size + 512;
+        if (line > AK_MAX - cap)
+            return APKG_LIMIT;
+        cap += line;
+    }
     if (p->absent) {
         size_t policy_size = strlen(p->root_record);
         if (policy_size > (AK_MAX - cap) / 2)
@@ -204,10 +210,19 @@ apkg_status apkg_client_store(const char *directory) {
     strcpy(client_store, directory ? directory : "");
     return APKG_OK;
 }
+static uint64_t client_memory;
+apkg_status apkg_client_memory(uint64_t bytes) {
+    if (bytes && (bytes < AK_MAX || bytes > SIZE_MAX))
+        return APKG_LIMIT;
+    client_memory = bytes;
+    return APKG_OK;
+}
 void ak_client_store(apkg_open_options *options, const char *store) {
     if (!store || !*store)
         store = client_store;
     options->store = (apkg_text){*store ? store : NULL, strlen(store)};
+    if (client_memory && !options->max_memory_bytes)
+        options->max_memory_bytes = client_memory;
 }
 apkg_status apkg_client_install(const char *root, const char *dir,
                                 apkg_confirm_fn confirm, void *user,

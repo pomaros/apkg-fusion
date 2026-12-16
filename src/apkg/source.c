@@ -94,7 +94,7 @@ apkg_status ak_source_inventory(const char *base, char **out,
     *out = NULL;
     if (error)
         *error = NULL;
-    result.max = AK_MAX / 8;
+    result.max = AK_MAX;
     if (!base || strlen(base) >= AK_PATH ||
         !ak_text_path_valid(base, strlen(base)))
         return APKG_INVALID;

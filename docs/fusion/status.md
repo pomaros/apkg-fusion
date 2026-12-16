@@ -2118,6 +2118,42 @@ from the earlier source; a dependency from another source recording both
 floors; refusals for two authorities, an unknown name and an unreadable
 source; and removal that keeps installed packages and is never rolled back.
 
+## Root identity renewal
+
+[Renewal](operations.md#root-identity-renewal) gives a root copied from a
+distribution medium its own `root_id` through a state-only plan; the journal
+and state layouts are unchanged and only the plan kind is new. The
+[host suite](../../tests/apkg/test_root_renew.py) covers a copied root with an
+installed package and a source list: preview without change, renewal keeping
+every other state field, an unchanged second `--if-copied` run, renewal of a
+copy of the renewed root, an explicit repeat, digest confirmation, refusal of
+absent and pending roots, rollback of a pre-renewal transaction through the
+renewal record and refusal without it, refusal to roll back the renewal,
+crashes before and after the decision, and the staging work drawer following
+the root or refusing while a request waits. The AROS physical identity used
+by `--if-copied` (volume name, volume date, object key) still needs a target
+check on an installed system.
+
+## Large packages
+
+A package's size is bounded by the working-memory budget, not by a file
+count: records may take an eighth of it (8 MiB by default, 16 MiB at
+`--memory 128`), up from a 32nd. The bundle merge, the recovery tree check
+and installed verification no longer search their lists once per file, the
+source inventory and verification report lost their fixed 2 MiB and 64 KiB
+bounds, plan text no longer reserves 4.6 KiB per file, and `apkg-build`
+drops the classic client's 2,048-file bound for common-engine archives.
+Parsed tokens take half the memory, the state's installed entries are
+validated once per context, and planning parses the new state and each
+entry once less. ElevenSDK 1.0 (14,715 entries, 1.1 GB) builds, installs,
+verifies, upgrades, recovers after a kill and rebuilds from its ZIP with the
+default budget; the measurements are in
+[system packages](system-packages.md#limits). The
+[host case](../../tests/apkg/test_large_package.py) verifies a 4,081-file
+bundle and a named LIMIT refusal; `make test-large-package` runs a generated
+20,000-file SDK as a system package and as a bundle. AROS memory use still
+needs a target measurement.
+
 ## Recorded legacy relations
 
 The import maps recorded legacy relations instead of refusing them; see the

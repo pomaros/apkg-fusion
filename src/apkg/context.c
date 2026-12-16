@@ -395,6 +395,19 @@ apkg_status apkg_open(const apkg_open_options *o, apkg_ctx **out,
     return APKG_OK;
 }
 void apkg_close(apkg_ctx *c) { free(c); }
+apkg_status ak_limit_fail(const apkg_ctx *c, apkg_error **e,
+                          const char *what, const char *subject) {
+    char message[256];
+    snprintf(message, sizeof message,
+             "%s exceeds the %zu KiB record limit of the %zu MiB "
+             "working-memory budget (--memory raises it)",
+             what, ak_object_limit(c) / 1024, c->memory_max / 1048576);
+    return ak_fail(e, APKG_LIMIT, message, subject);
+}
+size_t ak_object_limit(const apkg_ctx *c) {
+    size_t share = c->memory_max / AK_OBJECT_SHARE;
+    return c->object_max < share ? c->object_max : share;
+}
 static apkg_text text(const char *s) {
     apkg_text v = {s, s ? strlen(s) : 0};
     return v;
@@ -541,7 +554,7 @@ apkg_status ak_snapshot(apkg_ctx *c, apkg_snapshot **out, apkg_error **err) {
             goto limit;
         goto io;
     }
-    if (len > c->memory_max / 32)
+    if (len > ak_object_limit(c))
         goto limit;
     if (ak_json_parse(raw, len, &j))
         goto invalid;
@@ -633,6 +646,13 @@ apkg_status ak_snapshot(apkg_ctx *c, apkg_snapshot **out, apkg_error **err) {
     arr = ak_member(&j, b, "installed");
     if (arr < 0 || j.tokens[arr].type != '[')
         goto invalid;
+    /* Entries are pure functions of their bytes, as the records above: a
+     * state this context has already validated is not validated again.
+     * Each installed descriptor is otherwise parsed once more per read. */
+    apkg_digest state_digest;
+    ak_hash(raw, len, &state_digest);
+    int entries_known = c->state_verified &&
+                        !memcmp(state_digest.bytes, c->state_digest.bytes, 32);
     for (i = (size_t)arr + 1; i < j.tokens[arr].next; i = j.tokens[i].next)
         s->nrows++;
     if (s->nrows > (c->memory_max / 2) / (sizeof *s->rows + sizeof *s->records))
@@ -656,10 +676,11 @@ apkg_status ak_snapshot(apkg_ctx *c, apkg_snapshot **out, apkg_error **err) {
                     (const char *const[]){"descriptor", "signature"}, 2,
                     (const char *const[]){"adoption", "placement", "reason"},
                     3) ||
-                desc < 0 ||
-                !ak_placement_valid(&j, ak_member(&j, (int)i, "placement")))
+                desc < 0)
                 goto invalid;
-            {
+            if (!entries_known) {
+                if (!ak_placement_valid(&j, ak_member(&j, (int)i, "placement")))
+                    goto invalid;
                 ak_json d = {0};
                 if (ak_json_parse(j.text + j.tokens[desc].start,
                                   j.tokens[desc].end - j.tokens[desc].start,
@@ -756,6 +777,8 @@ apkg_status ak_snapshot(apkg_ctx *c, apkg_snapshot **out, apkg_error **err) {
     s->view.source_record.size = len;
     ak_hash(s->raw, len, &s->view.snapshot_digest);
     s->view.state = pend ? APKG_ROOT_PENDING : APKG_ROOT_READY;
+    c->state_digest = state_digest;
+    c->state_verified = 1;
     ak_json_free(&j);
     free(again);
     *out = s;
@@ -781,7 +804,7 @@ limit:
     free(raw);
     free(again);
     apkg_snapshot_free(s);
-    return ak_fail(err, APKG_LIMIT, "root exceeds budget", c->root);
+    return ak_limit_fail(c, err, "the root state", c->root);
 invalid:
     if (errno == ENOMEM)
         goto nomem;

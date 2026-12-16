@@ -241,6 +241,14 @@ int ak_json_parse_within(const void *v, size_t n, ak_json *j, size_t memory) {
             errno = ENOMEM;
         return nomem ? -2 : over ? -3 : -1;
     }
+    /* The array grows fourfold; a large object keeps only what it uses. */
+    if (j->capacity - j->count > 1024) {
+        ak_token *fit = realloc(j->tokens, j->count * sizeof *fit);
+        if (fit) {
+            j->tokens = fit;
+            j->capacity = j->count;
+        }
+    }
     return 0;
 }
 void ak_json_free(ak_json *j) {

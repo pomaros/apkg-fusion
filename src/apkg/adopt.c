@@ -128,7 +128,7 @@ static apkg_status prepare_adoption(apkg_ctx *c, const apkg_snapshot *s,
     *observed = NULL;
     if (!c || !s || !package || !evidence.data || !evidence.size)
         return APKG_INVALID;
-    if (evidence.size > c->object_max || evidence.size > c->memory_max / 32)
+    if (evidence.size > ak_object_limit(c))
         return APKG_LIMIT;
     if (ak_json_parse(evidence.data, evidence.size, &spec))
         return errno == ENOMEM ? APKG_NOMEM : APKG_INVALID;
@@ -144,7 +144,7 @@ static apkg_status prepare_adoption(apkg_ctx *c, const apkg_snapshot *s,
         goto done;
     }
     guards.max = entries.max =
-        c->object_max < c->memory_max / 32 ? c->object_max : c->memory_max / 32;
+        ak_object_limit(c);
     code = ak_tree_read(root, guards.max, &tree, &binding);
     if (code)
         goto done;
@@ -254,7 +254,7 @@ apkg_status apkg_plan_adopt_many(apkg_ctx *c, const apkg_snapshot *s,
     if (count > 128)
         return APKG_LIMIT;
     entries.max =
-        c->object_max < c->memory_max / 32 ? c->object_max : c->memory_max / 32;
+        ak_object_limit(c);
     ak_buf_add(&entries, "[");
     for (size_t i = 0; i < s->nrows; i++)
         ak_buf_add(&entries, "%s%s", i ? "," : "", s->records[i]);

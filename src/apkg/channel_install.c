@@ -239,8 +239,7 @@ apkg_status ak_plan_channels_install(apkg_ctx *ctx, const apkg_snapshot *s,
     char *observations = NULL;
     code = ak_system_observe(
         (const apkg_package *const *)resolution.packages, resolution.count,
-        ctx->object_max < ctx->memory_max / 32 ? ctx->object_max
-                                               : ctx->memory_max / 32,
+        ak_object_limit(ctx),
         &observations, error);
     free(observations);
     if (code)
