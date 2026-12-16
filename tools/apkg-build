@@ -191,7 +191,9 @@ def build(args):
    objects.setdefault(entry['blob'],path)
   if found!=set(configs):raise Refusal('config names a missing, directory or authoring-control entry')
   names={entry['path']+('/' if entry['type']=='directory' else '') for entry in files}
-  errors=RULES.check_members(m,names,'the payload')
+  # The classic client's file-count bound does not apply to the common
+  # engine, whose limits follow the context's memory budget.
+  errors=[e for e in RULES.check_members(m,names,'the payload') if not (e.startswith('subdir: ') and 'installs at most' in e)]
   if errors:raise Refusal('; '.join(errors))
   return write_archive(args,m,files,objects,target,key,output,temp)
 

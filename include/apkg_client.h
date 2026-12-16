@@ -39,6 +39,11 @@ typedef int (*apkg_confirm_fn)(void *, const apkg_plan *,
  * NULL or "" returns to the stores beside the root. Process-wide: set it
  * once at start, before the calls it is meant for. */
 apkg_status apkg_client_store(const char *directory);
+/* The working-memory budget (max_memory_bytes) of every context this
+ * process's client calls open, unless a call sets its own; 0 restores the
+ * default. At least 16 MiB. The largest record held at once (descriptor,
+ * root state, plan) is an eighth of it, at most 16 MiB. */
+apkg_status apkg_client_memory(uint64_t bytes);
 /* Local signed folder (descriptor.json/signature.json) or PKG/1 archive.
  * Explicit archive imports may populate a sibling verified-object store.
  * No shell, no network and no implicit initialization/trust expansion. */

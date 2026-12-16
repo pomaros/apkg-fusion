@@ -92,7 +92,7 @@ static apkg_status plan_insert(apkg_ctx *c, apkg_plan *p, const char *field,
     ak_json_free(&json);
     const char *at = p->raw + offset;
     raw.max =
-        c->object_max < c->memory_max / 32 ? c->object_max : c->memory_max / 32;
+        ak_object_limit(c);
     ak_buf_add(&raw, "%.*s,\"%s\":%s%s", (int)(at - p->raw), p->raw, field,
                value, at);
     if (raw.bad) {
@@ -119,7 +119,7 @@ static apkg_status bind_origins(apkg_ctx *c, apkg_plan *p,
         return APKG_OK;
     qsort(records, n, sizeof *records, compare);
     list.max =
-        c->object_max < c->memory_max / 32 ? c->object_max : c->memory_max / 32;
+        ak_object_limit(c);
     ak_buf_add(&list, "[");
     for (size_t i = 0; i < n; i++)
         if (!i || strcmp(records[i - 1], records[i]))
@@ -154,7 +154,7 @@ static apkg_status bind_requirements(apkg_ctx *c, apkg_plan *p,
         return APKG_OK;
     code = ak_system_observe(
         packages, count,
-        c->object_max < c->memory_max / 32 ? c->object_max : c->memory_max / 32,
+        ak_object_limit(c),
         &list, e);
     if (code || !list)
         return code;

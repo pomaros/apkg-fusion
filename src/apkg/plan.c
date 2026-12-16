@@ -16,8 +16,9 @@ int ak_same_snapshot(apkg_ctx *c, const apkg_snapshot *s) {
            ak_physical(c->anchor, &c->binding);
 }
 apkg_status ak_make_plan(apkg_ctx *c, const apkg_snapshot *s,
-                         const char *root_state, const char *package,
-                         const char *name, apkg_plan **out, apkg_error **e) {
+                         const char *root_state, const char *root_id,
+                         const char *package, const char *name,
+                         apkg_plan **out, apkg_error **e) {
     apkg_plan *p = calloc(1, sizeof *p);
     char before[65], *root_hex;
     size_t cap, n;
@@ -25,9 +26,9 @@ apkg_status ak_make_plan(apkg_ctx *c, const apkg_snapshot *s,
     if (!p)
         return APKG_NOMEM;
     cap = strlen(root_state) + strlen(c->root) * 2 + 2048;
-    if (cap > c->object_max || cap > c->memory_max / 32) {
+    if (cap > ak_object_limit(c)) {
         free(p);
-        return APKG_LIMIT;
+        return ak_limit_fail(c, e, "the plan's new root state", c->root);
     }
     p->raw = malloc(cap);
     root_hex = malloc(strlen(c->root) * 2 + 1);
@@ -80,47 +81,31 @@ apkg_status ak_make_plan(apkg_ctx *c, const apkg_snapshot *s,
         }
         p->package_size = strlen(package);
     }
-    {
-        ak_json j = {0};
-        char id[33];
-        int body;
-        {
-            int parsed = ak_json_parse(root_state, strlen(root_state), &j);
-            if (parsed) {
-                apkg_plan_free(p);
-                return parsed == -2 ? APKG_NOMEM : APKG_INVALID;
-            }
-        }
-        body = ak_member(&j, 0, "body");
-        if (ak_string(&j, ak_member(&j, body, "root_id"), id, sizeof id) ||
-            ak_hex(id, p->view.root_id.bytes, 16)) {
-            ak_json_free(&j);
-            apkg_plan_free(p);
-            return APKG_INVALID;
-        }
-        ak_json_free(&j);
+    /* The caller built root_state around this identity; the state is not
+     * parsed again only to read it back. */
+    if (strlen(root_id) != 32 || ak_hex(root_id, p->view.root_id.bytes, 16)) {
+        apkg_plan_free(p);
+        return APKG_INVALID;
     }
     /* Effects retain complete descriptor/policy records. Destinations are
      * relative to the physically bound root, not host command strings. */
     p->view.effect_count = 2;
+    ak_json pj = {0};
+    int files = -1;
     if (package) {
-        ak_json j = {0};
-        int arr;
-        size_t i;
-        {
-            int parsed = ak_json_parse(package, strlen(package), &j);
-            if (parsed) {
-                apkg_plan_free(p);
-                return parsed == -2 ? APKG_NOMEM : APKG_INVALID;
-            }
+        int parsed = ak_json_parse(package, strlen(package), &pj);
+        if (parsed) {
+            apkg_plan_free(p);
+            return parsed == -2 ? APKG_NOMEM : APKG_INVALID;
         }
-        arr = ak_member(&j, ak_member(&j, 0, "body"), "files");
-        for (i = (size_t)arr + 1; i < j.tokens[arr].next; i = j.tokens[i].next)
+        files = ak_member(&pj, ak_member(&pj, 0, "body"), "files");
+        for (size_t i = (size_t)files + 1; i < pj.tokens[files].next;
+             i = pj.tokens[i].next)
             p->view.effect_count++;
-        ak_json_free(&j);
     }
     p->effects = calloc((size_t)p->view.effect_count, sizeof *p->effects);
     if (!p->effects) {
+        ak_json_free(&pj);
         apkg_plan_free(p);
         return APKG_NOMEM;
     }
@@ -134,17 +119,9 @@ apkg_status ak_make_plan(apkg_ctx *c, const apkg_snapshot *s,
     p->effects[1].destination.size = 11;
     p->effects[1].record = p->effects[0].record;
     if (package) {
-        ak_json j = {0};
-        int arr;
+        ak_json j = pj;
+        int arr = files;
         size_t i, k = 2;
-        {
-            int parsed = ak_json_parse(package, strlen(package), &j);
-            if (parsed) {
-                apkg_plan_free(p);
-                return parsed == -2 ? APKG_NOMEM : APKG_INVALID;
-            }
-        }
-        arr = ak_member(&j, ak_member(&j, 0, "body"), "files");
         for (i = (size_t)arr + 1; i < j.tokens[arr].next;
              i = j.tokens[i].next) {
             char path[AK_PATH], *dest;
@@ -233,7 +210,7 @@ apkg_status apkg_plan_initialize(apkg_ctx *c, const apkg_snapshot *s,
              "\"schema\":\"1\","
              "\"type\":\"root\"}",
              j.text, id, t);
-    r = ak_make_plan(c, s, record, NULL, "", out, e);
+    r = ak_make_plan(c, s, record, id, NULL, "", out, e);
     free(record);
     ak_json_free(&j);
     return r;
@@ -368,10 +345,10 @@ apkg_status apkg_plan_install(apkg_ctx *c, const apkg_snapshot *s,
     cap = entries_size + strlen(p->raw) + strlen(p->signature) +
           strlen(s->policy) + strlen(s->channel_heads) +
           strlen(s->qualification_records) + strlen(s->sources_field) + 1088;
-    if (cap > c->object_max || cap > c->memory_max / 32) {
+    if (cap > ak_object_limit(c)) {
         free(entries);
         ak_json_free(&j);
-        return APKG_LIMIT;
+        return ak_limit_fail(c, e, "the plan's new root state", c->root);
     }
     record = malloc(cap);
     if (!record) {
@@ -390,7 +367,7 @@ apkg_status apkg_plan_install(apkg_ctx *c, const apkg_snapshot *s,
              s->channel_heads, gen + 1, entries, entries_size ? "," : "",
              p->raw, p->signature, s->package_generation + 1, s->policy,
              s->qualification_records, id, s->sources_field, s->target);
-    r = ak_make_plan(c, s, record, p->raw, p->name, out, e);
+    r = ak_make_plan(c, s, record, id, p->raw, p->name, out, e);
     if (!r) {
         r = ak_plan_bind(c, *out, &p, 1, e);
         if (r) {

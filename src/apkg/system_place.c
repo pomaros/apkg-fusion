@@ -769,8 +769,7 @@ apkg_status ak_place_plan(apkg_ctx *c, ak_installed old, ak_installed next,
     const ak_json *oj = old.j, *nj = next.j;
     ak_json trust = {0};
     ak_buf records = {0}, installed = {0}, placement = {0};
-    size_t max = c->object_max < c->memory_max / 32 ? c->object_max
-                                                    : c->memory_max / 32;
+    size_t max = ak_object_limit(c);
     int any = 0, new_bundle = 0, participants = 0;
     char name[256], authority[33], key[65];
     apkg_status code = APKG_OK;

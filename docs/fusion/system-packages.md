@@ -544,16 +544,41 @@ the old spelling is left in place, unowned.
 
 | Bound | Value |
 |---|---|
-| Descriptor, state record and plan record | each within `min(max_object_bytes, max_memory_bytes / 32)`: 2 MiB with default budgets, about 8,000 listed files; up to the 16 MiB object ceiling with `max_memory_bytes` raised |
-| Tokens of one canonical object | 1,048,576, and no more than half of `max_memory_bytes` holds at 32 bytes each: `APKG_LIMIT` beyond |
+| Descriptor, state record, plan record, verification report | each within `min(max_object_bytes, max_memory_bytes / 8)`: 8 MiB with default budgets: at about 300 bytes a listed file in the plan, some 28,000 files in a system package, and about half that in a bundle, whose plan also carries the observed tree; up to the 16 MiB object ceiling with `max_memory_bytes` of 128 MiB (`--memory 128`, `apkg_client_memory`) |
+| Tokens of one canonical object | 1,048,576, and no more than half of `max_memory_bytes` holds at 16 bytes each: `APKG_LIMIT` beyond |
 | Channel snapshot (`channel.json`) | the context's object limit, 16 MiB by default; it embeds the full descriptor of every retained build, about 250 bytes and 13 tokens per listed file |
 | Payload of one package | 2,147,483,647 bytes (PKG/1) |
 | Path | 4,095 bytes, 32 components, printable ASCII |
 
 Planning, execution and verification index the lists by folded path once and
-look paths up in the index: no step is quadratic in the number of files. A
-4,000-file package plans, installs, verifies and upgrades within the default
-budgets.
+look paths up in the index: no step is quadratic in the number of files. The
+bundle merge (install, upgrade, repair, remove), the recovery tree check and
+installed verification sort each list once and search it. A `LIMIT` refusal
+names the record and the bound, for example "the plan exceeds the 8192 KiB
+record limit of the 64 MiB working-memory budget (--memory raises it)".
+
+The budget bounds each record, not the whole operation: planning holds
+several parsed copies of the largest record at once. On the host the heap of
+an install peaks near twenty times the descriptor's size.
+
+Measured on a macOS host (APFS) with ElevenSDK 1.0 as a system
+package: 14,715 entries (13,879 files, 836 drawers), 1.1 GB, a 3.4 MiB
+descriptor and a 3.5 MiB root state; default budget.
+
+| Step | Wall time | Peak RSS | Disk |
+|---|---|---|---|
+| `apkg-build` (source drawer to PKG/1) | 18 s | 78 MiB (Python and engine) | 0.98 GiB archive |
+| install, preview (imports the archive) | 20 s | 84 MiB | 0.98 GiB object store |
+| install, confirmed | 28 s | 112 MiB (heap 65 MiB) | 1.06 GiB placed, 7.7 MiB journal record |
+| verify | 3 s | 49 MiB | |
+| upgrade to a build with 200 changed, 50 removed and 100 new files, preview | 21 s | 125 MiB (heap 80 MiB) | |
+| upgrade, confirmed | 29 s | 158 MiB | |
+| install killed after 6,135 placed entries, then `recover` | 6 s | 48 MiB | |
+| `channel-update` rebuilding PKG/1 from the 273 MB author's ZIP over HTTP | 40 s | 139 MiB | ZIP, unpacked tree and archive held during the rebuild |
+
+A synthetic bundle of 20,000 files needs `--memory 128`; its install peaks at
+215 MiB RSS and removal at 217 MiB. Time grows linearly with the file count
+in both kinds (`make test-large-package`).
 
 Planning and the two live checks of execution each hash every listed file
 that exists; the readiness check hashes every object to place, and placement

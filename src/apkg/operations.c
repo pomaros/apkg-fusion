@@ -12,15 +12,84 @@ static int files(const ak_json *j) {
     int b = ak_member(j, 0, "body");
     return ak_member(j, b < 0 ? 0 : b, "files");
 }
-static int find_file(const ak_json *j, const char *path) {
-    int a = files(j);
-    size_t i;
+/* The paths of one file list, sorted once and looked up by binary search:
+ * every per-path step of the merge below is then O(log n), not O(n). */
+typedef struct {
+    ak_tree_row *rows;
+    size_t count;
+} file_index;
+static int row_compare(const void *a, const void *b) {
+    return strcmp(((const ak_tree_row *)a)->path,
+                  ((const ak_tree_row *)b)->path);
+}
+static void index_free(file_index *x) {
+    for (size_t i = 0; i < x->count; i++)
+        free(x->rows[i].path);
+    free(x->rows);
+    x->rows = NULL;
+    x->count = 0;
+}
+static apkg_status index_build(const ak_json *j, file_index *x) {
+    int a = j->count ? files(j) : -1;
+    size_t n = 0, i;
+    x->rows = NULL;
+    x->count = 0;
     if (a < 0)
-        return -1;
+        return APKG_OK;
     for (i = (size_t)a + 1; i < j->tokens[a].next; i = j->tokens[i].next)
-        if (ak_equal(j, ak_member(j, (int)i, "path"), path))
-            return (int)i;
-    return -1;
+        n++;
+    x->rows = calloc(n ? n : 1, sizeof *x->rows);
+    if (!x->rows)
+        return APKG_NOMEM;
+    for (i = (size_t)a + 1; i < j->tokens[a].next; i = j->tokens[i].next) {
+        char path[AK_PATH];
+        if (ak_string(j, ak_member(j, (int)i, "path"), path, sizeof path)) {
+            index_free(x);
+            return APKG_INVALID;
+        }
+        x->rows[x->count].path = ak_copy(path, strlen(path));
+        if (!x->rows[x->count].path) {
+            index_free(x);
+            return APKG_NOMEM;
+        }
+        x->rows[x->count++].token = (int)i;
+    }
+    if (x->count > 1)
+        qsort(x->rows, x->count, sizeof *x->rows, row_compare);
+    return APKG_OK;
+}
+/* First row of `rows` not ordered before `key`. */
+static size_t rows_lower(const ak_tree_row *rows, size_t n, const char *key) {
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (strcmp(rows[mid].path, key) < 0)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+static int find_file(const file_index *x, const char *path) {
+    size_t at = rows_lower(x->rows, x->count, path);
+    return at < x->count && !strcmp(x->rows[at].path, path) ? x->rows[at].token
+                                                             : -1;
+}
+/* Whether a row of the sorted `rows` lies below drawer `path`. */
+static int rows_below(const ak_tree_row *rows, size_t n, const char *path) {
+    char prefix[AK_PATH];
+    size_t len = strlen(path);
+    if (len + 1 >= sizeof prefix)
+        return 0;
+    memcpy(prefix, path, len);
+    prefix[len] = '/';
+    prefix[len + 1] = 0;
+    size_t at = rows_lower(rows, n, prefix);
+    return at < n && !strncmp(rows[at].path, prefix, len + 1);
+}
+static int row_case_compare(const void *a, const void *b) {
+    return strcasecmp(((const ak_tree_row *)a)->path,
+                      ((const ak_tree_row *)b)->path);
 }
 static int same_file(const ak_json *a, int x, const ak_json *b, int y) {
     char type[20], hash[65], mode[24];
@@ -52,7 +121,8 @@ static apkg_status desired(const char *observed, const ak_json *old,
                            const ak_json *nw, const char *guard_record,
                            apkg_plan_kind kind, size_t max, char **out) {
     ak_json live = {0}, guards = {0};
-    ak_tree_row *rows = NULL;
+    ak_tree_row *rows = NULL, *folded = NULL;
+    file_index old_index = {0}, live_index = {0}, new_index = {0};
     size_t count = 0, k = 0, i;
     int arrays[2], pass, code = APKG_OK;
     ak_buf b = {0};
@@ -71,6 +141,10 @@ static apkg_status desired(const char *observed, const ak_json *old,
         code = errno == ENOMEM ? APKG_NOMEM : APKG_INVALID;
         goto done;
     }
+    if ((code = index_build(old, &old_index)) != APKG_OK ||
+        (code = index_build(&live, &live_index)) != APKG_OK ||
+        (code = index_build(nw, &new_index)) != APKG_OK)
+        goto done;
     arrays[0] = files(nw);
     arrays[1] = files(&live);
     for (pass = 0; pass < 2; pass++) {
@@ -106,9 +180,9 @@ static apkg_status desired(const char *observed, const ak_json *old,
             }
             int protected =
                 guard_record && ak_adoption_protected(&guards, path);
-            o = find_file(old, path);
-            l = find_file(&live, path);
-            n = find_file(nw, path);
+            o = find_file(&old_index, path);
+            l = find_file(&live_index, path);
+            n = find_file(&new_index, path);
             if (pass && n >= 0)
                 continue;
             if (!pass) {
@@ -163,29 +237,26 @@ static apkg_status desired(const char *observed, const ak_json *old,
             k++;
         }
     }
-    /* Add old directories needed by preserved descendants. */
+    /* Add old directories needed by preserved descendants. A directory
+     * added here is itself below any directory it would make needed, so
+     * looking only at the rows selected above decides the same. */
+    if (k > 1)
+        qsort(rows, k, sizeof *rows, pathcmp);
     {
         int arr = files(&live);
+        size_t selected = k;
         if (arr >= 0)
             for (i = (size_t)arr + 1; i < live.tokens[arr].next;
                  i = live.tokens[i].next) {
                 char path[AK_PATH];
-                size_t x, len;
-                int present = 0, needed = 0;
                 if (!ak_equal(&live, ak_member(&live, (int)i, "type"),
                               "directory"))
                     continue;
                 ak_string(&live, ak_member(&live, (int)i, "path"), path,
                           sizeof path);
-                len = strlen(path);
-                for (x = 0; x < k; x++) {
-                    if (!strcmp(rows[x].path, path))
-                        present = 1;
-                    if (!strncmp(rows[x].path, path, len) &&
-                        rows[x].path[len] == '/')
-                        needed = 1;
-                }
-                if (!present && needed) {
+                size_t at = rows_lower(rows, selected, path);
+                int present = at < selected && !strcmp(rows[at].path, path);
+                if (!present && rows_below(rows, selected, path)) {
                     rows[k].path = ak_copy(path, strlen(path));
                     if (!rows[k].path) {
                         code = APKG_NOMEM;
@@ -197,23 +268,31 @@ static apkg_status desired(const char *observed, const ak_json *old,
     }
     if (k > 1)
         qsort(rows, k, sizeof *rows, pathcmp);
-    for (size_t x = 0; x < k; x++)
-        for (size_t y = 0; y < x; y++) {
-            if (!strcasecmp(rows[x].path, rows[y].path)) {
+    /* Names that differ only by case collide on AROS; adjacent once sorted
+     * without case. */
+    folded = calloc(k ? k : 1, sizeof *folded);
+    if (!folded) {
+        code = APKG_NOMEM;
+        goto done;
+    }
+    memcpy(folded, rows, k * sizeof *rows);
+    if (k > 1)
+        qsort(folded, k, sizeof *folded, row_case_compare);
+    for (size_t x = 1; x < k; x++)
+        if (!strcasecmp(folded[x].path, folded[x - 1].path)) {
+            code = APKG_CONFLICT;
+            goto done;
+        }
+    /* Only a directory may hold another selected path. */
+    for (size_t y = 0; y < k; y++)
+        if (rows_below(rows, k, rows[y].path)) {
+            int t = rows[y].token;
+            const ak_json *j = t < 0 ? &live : nw;
+            if (t < 0)
+                t = -t - 2;
+            if (!ak_equal(j, ak_member(j, t, "type"), "directory")) {
                 code = APKG_CONFLICT;
                 goto done;
-            }
-            size_t len = strlen(rows[y].path);
-            if (!strncmp(rows[x].path, rows[y].path, len) &&
-                rows[x].path[len] == '/') {
-                int t = rows[y].token;
-                const ak_json *j = t < 0 ? &live : nw;
-                if (t < 0)
-                    t = -t - 2;
-                if (!ak_equal(j, ak_member(j, t, "type"), "directory")) {
-                    code = APKG_CONFLICT;
-                    goto done;
-                }
             }
         }
 
@@ -253,9 +332,10 @@ static apkg_status desired(const char *observed, const ak_json *old,
                     code = APKG_NOMEM;
             }
         } else
-            code = ak_attributes_merge(old, find_file(old, rows[i].path), nw,
-                                       find_file(nw, rows[i].path), &live,
-                                       find_file(&live, rows[i].path),
+            code = ak_attributes_merge(old, find_file(&old_index, rows[i].path),
+                                       nw, find_file(&new_index, rows[i].path),
+                                       &live,
+                                       find_file(&live_index, rows[i].path),
                                        entrymode, &attributes);
         if (code)
             goto done;
@@ -310,6 +390,10 @@ done:
         for (i = 0; i < count; i++)
             free(rows[i].path);
     free(rows);
+    free(folded);
+    index_free(&old_index);
+    index_free(&live_index);
+    index_free(&new_index);
     free(b.data);
     ak_json_free(&live);
     ak_json_free(&guards);
@@ -318,43 +402,46 @@ done:
 apkg_status ak_verified_entry(apkg_ctx *c, const char *entry,
                               apkg_package **out) {
     ak_json j = {0};
-    char *d = NULL, *s = NULL;
-    apkg_status code;
+    char *d = NULL, *s = NULL, *adoption = NULL;
+    apkg_status code = APKG_OK;
+    int unsigned_entry;
     if (ak_json_parse(entry, strlen(entry), &j))
         return errno == ENOMEM ? APKG_NOMEM : APKG_INVALID;
+    /* Take what the entry holds, then let its parse go before the
+     * descriptor is parsed again: for a large file list each parse is the
+     * largest allocation of the operation. */
     d = ak_slice(&j, ak_member(&j, 0, "descriptor"));
     s = ak_slice(&j, ak_member(&j, 0, "signature"));
+    unsigned_entry = ak_entry_unsigned(&j, 0);
     if (!d || !s)
         code = APKG_NOMEM;
-    else {
+    else if (unsigned_entry) {
+        errno = 0;
+        if (!ak_unsigned_entry_valid(&j, 0))
+            code = errno == ENOMEM ? APKG_NOMEM : APKG_INVALID;
+    }
+    int a = ak_member(&j, 0, "adoption");
+    if (!code && a >= 0) {
+        errno = 0;
+        if (!ak_adoption_valid(&j, a, NULL))
+            code = errno == ENOMEM ? APKG_NOMEM : APKG_INVALID;
+        else if (!(adoption = ak_slice(&j, a)))
+            code = APKG_NOMEM;
+    }
+    ak_json_free(&j);
+    if (!code) {
         apkg_bytes db = {(unsigned char *)d, strlen(d)},
                    sb = {(unsigned char *)s, strlen(s)};
-        if (ak_entry_unsigned(&j, 0)) {
-            errno = 0;
-            if (!ak_unsigned_entry_valid(&j, 0))
-                code = errno == ENOMEM ? APKG_NOMEM : APKG_INVALID;
-            else
-                code = ak_unsigned_package(c, db, out);
-        } else
-            code = apkg_package_read(c, db, sb, out, NULL);
-        int a = ak_member(&j, 0, "adoption");
-        if (!code && a >= 0) {
-            if (!ak_adoption_valid(&j, a, NULL))
-                code = errno == ENOMEM ? APKG_NOMEM : APKG_INVALID;
-            else {
-                (*out)->adoption = ak_slice(&j, a);
-                if (!(*out)->adoption)
-                    code = APKG_NOMEM;
-            }
-            if (code) {
-                apkg_package_free(*out);
-                *out = NULL;
-            }
+        code = unsigned_entry ? ak_unsigned_package(c, db, out)
+                              : apkg_package_read(c, db, sb, out, NULL);
+        if (!code && adoption) {
+            (*out)->adoption = adoption;
+            adoption = NULL;
         }
     }
+    free(adoption);
     free(d);
     free(s);
-    ak_json_free(&j);
     return code;
 }
 /* Candidate records are signed entries. This is also the multi-package planner
@@ -429,8 +516,8 @@ apkg_status ak_plan_state(apkg_ctx *c, const apkg_snapshot *s,
         return code;
     if (s->view.generation.value == UINT64_MAX)
         return APKG_LIMIT;
-    if (strlen(entries) > c->object_max || strlen(entries) > c->memory_max / 32)
-        return APKG_LIMIT;
+    if (strlen(entries) > ak_object_limit(c))
+        return ak_limit_fail(c, e, "the installed list", c->root);
     if (ak_json_parse(entries, strlen(entries), &list) ||
         list.tokens[0].type != '[') {
         code = errno == ENOMEM ? APKG_NOMEM : APKG_INVALID;
@@ -506,7 +593,7 @@ apkg_status ak_plan_state(apkg_ctx *c, const apkg_snapshot *s,
             goto done;
     }
     state.max = changes.max = raw.max =
-        c->object_max < c->memory_max / 32 ? c->object_max : c->memory_max / 32;
+        ak_object_limit(c);
     if (root_id)
         snprintf(id, sizeof id, "%s", root_id);
     else
@@ -669,9 +756,13 @@ apkg_status ak_plan_state(apkg_ctx *c, const apkg_snapshot *s,
     ak_buf_add(&changes, "]");
     if (state.bad || changes.bad) {
         code = state.bad ? state.bad : changes.bad;
+        if (code == APKG_LIMIT)
+            ak_limit_fail(c, e, state.bad ? "the plan's new root state"
+                                          : "the plan's package changes",
+                          c->root);
         goto done;
     }
-    code = ak_make_plan(c, s, state.data, NULL, "", &p, e);
+    code = ak_make_plan(c, s, state.data, id, NULL, "", &p, e);
     if (code)
         goto done;
     p->before_state = ak_copy(s->raw, s->view.source_record.size);
@@ -698,6 +789,8 @@ apkg_status ak_plan_state(apkg_ctx *c, const apkg_snapshot *s,
         placed ? ",\"system\":" : "", placed ? placed : "");
     if (raw.bad) {
         code = raw.bad;
+        if (code == APKG_LIMIT)
+            ak_limit_fail(c, e, "the plan", c->root);
         goto done;
     }
     free(p->raw);
@@ -1028,7 +1121,7 @@ apkg_status apkg_plan_rollback(apkg_ctx *c, const apkg_snapshot *s,
         pkg_fs_path_is_link(path) != 0)
         return APKG_INVALID;
     size_t max =
-        c->object_max < c->memory_max / 32 ? c->object_max : c->memory_max / 32;
+        ak_object_limit(c);
     changes.max = raw.max = max;
     errno = 0;
     if (ak_path(file, path, "plan") || ak_read(file, &intent, &in, max) ||
@@ -1268,7 +1361,7 @@ apkg_status apkg_plan_rollback_last(apkg_ctx *c, const apkg_snapshot *s,
         return APKG_LIMIT;
     DIR *directory = opendir(parent);
     if (!directory) return APKG_IO;
-    size_t max = c->object_max < c->memory_max / 32 ? c->object_max : c->memory_max / 32;
+    size_t max = ak_object_limit(c);
     size_t seen = 0, candidates = 0, applicable = 0;
     int selected_matches = 0;
     ak_lineage lineage;

@@ -146,7 +146,7 @@ apkg_status apkg_package_import(apkg_ctx *c, apkg_text archive,
         goto done;
     }
     size_t max =
-        c->object_max < c->memory_max / 32 ? c->object_max : c->memory_max / 32;
+        ak_object_limit(c);
     code = metadata(fd, &remaining, "descriptor.json", max, &descriptor, &dn);
     if (code)
         goto done;

@@ -311,22 +311,90 @@ static int stage_package(apkg_ctx *c, const char *tree, const ak_json *j,
     }
     return ak_sync_dir(tree);
 }
-static int known_path(const ak_json *j, const char *rel, int directory) {
+/* The descriptor's paths, sorted once: each entry of the walked tree is
+ * looked up, not searched for, so the check stays linear in the files. */
+typedef struct {
+    char *path;
+    int directory;
+} known_row;
+typedef struct {
+    known_row *rows;
+    size_t count;
+} known_index;
+static int known_compare(const void *a, const void *b) {
+    return strcmp(((const known_row *)a)->path, ((const known_row *)b)->path);
+}
+static void known_free(known_index *k) {
+    for (size_t i = 0; i < k->count; i++)
+        free(k->rows[i].path);
+    free(k->rows);
+    k->rows = NULL;
+    k->count = 0;
+}
+static int known_build(const ak_json *j, known_index *k) {
     int arr = ak_member(j, ak_member(j, 0, "body"), "files");
-    size_t i, n = strlen(rel);
+    size_t n = 0, i;
+    k->rows = NULL;
+    k->count = 0;
+    if (arr < 0)
+        return -1;
+    for (i = (size_t)arr + 1; i < j->tokens[arr].next; i = j->tokens[i].next)
+        n++;
+    k->rows = calloc(n ? n : 1, sizeof *k->rows);
+    if (!k->rows) {
+        errno = ENOMEM;
+        return -1;
+    }
     for (i = (size_t)arr + 1; i < j->tokens[arr].next; i = j->tokens[i].next) {
         char path[AK_PATH];
-        ak_string(j, ak_member(j, (int)i, "path"), path, sizeof path);
-        if (!strcmp(path, rel))
-            return directory
-                       ? ak_equal(j, ak_member(j, (int)i, "type"), "directory")
-                       : ak_equal(j, ak_member(j, (int)i, "type"), "file");
-        if (directory && !strncmp(path, rel, n) && path[n] == '/')
-            return 1;
+        if (ak_string(j, ak_member(j, (int)i, "path"), path, sizeof path)) {
+            known_free(k);
+            return -1;
+        }
+        k->rows[k->count].path = ak_copy(path, strlen(path));
+        if (!k->rows[k->count].path) {
+            known_free(k);
+            errno = ENOMEM;
+            return -1;
+        }
+        k->rows[k->count++].directory =
+            ak_equal(j, ak_member(j, (int)i, "type"), "directory");
     }
+    if (k->count > 1)
+        qsort(k->rows, k->count, sizeof *k->rows, known_compare);
     return 0;
 }
-static int walk_known(const char *base, const char *prefix, const ak_json *j) {
+/* First row not ordered before `key`. */
+static size_t known_lower(const known_index *k, const char *key) {
+    size_t lo = 0, hi = k->count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (strcmp(k->rows[mid].path, key) < 0)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+static int known_path(const known_index *k, const char *rel, int directory) {
+    size_t n = strlen(rel), at = known_lower(k, rel);
+    if (at < k->count && !strcmp(k->rows[at].path, rel))
+        return directory ? k->rows[at].directory : !k->rows[at].directory;
+    if (!directory)
+        return 0;
+    /* A drawer no entry names is known when a listed path lies below it:
+     * those paths sort right after rel + "/". */
+    char prefix[AK_PATH];
+    if (n + 1 >= sizeof prefix)
+        return 0;
+    memcpy(prefix, rel, n);
+    prefix[n] = '/';
+    prefix[n + 1] = 0;
+    at = known_lower(k, prefix);
+    return at < k->count && !strncmp(k->rows[at].path, prefix, n + 1);
+}
+static int walk_known(const char *base, const char *prefix,
+                      const known_index *k) {
     char path[AK_PATH];
     DIR *d;
     struct dirent *e;
@@ -358,8 +426,8 @@ static int walk_known(const char *base, const char *prefix, const ak_json *j) {
             strcpy(rel, e->d_name);
         }
         if (ak_path(full, base, rel) || lstat(full, &st) ||
-            S_ISLNK(st.st_mode) || !known_path(j, rel, S_ISDIR(st.st_mode)) ||
-            (S_ISDIR(st.st_mode) && walk_known(base, rel, j))) {
+            S_ISLNK(st.st_mode) || !known_path(k, rel, S_ISDIR(st.st_mode)) ||
+            (S_ISDIR(st.st_mode) && walk_known(base, rel, k))) {
             result = -1;
             break;
         }
@@ -374,7 +442,12 @@ static int verify_tree(const char *tree, const ak_json *j) {
     int arr = ak_member(j, ak_member(j, 0, "body"), "files");
     size_t i;
     struct stat root;
-    if (lstat(tree, &root) || !S_ISDIR(root.st_mode) || walk_known(tree, "", j))
+    known_index k;
+    if (lstat(tree, &root) || !S_ISDIR(root.st_mode) || known_build(j, &k))
+        return -1;
+    int walked = walk_known(tree, "", &k);
+    known_free(&k);
+    if (walked)
         return -1;
     for (i = (size_t)arr + 1; i < j->tokens[arr].next; i = j->tokens[i].next) {
         char rel[AK_PATH], path[AK_PATH], hex[65];
@@ -566,9 +639,7 @@ static apkg_status recover_locked(apkg_ctx *c, apkg_result *result,
     }
     if (pkg_fs_path_is_link(txn) != 0 || has(txn, "ready") != 1 ||
         read_in_limit(txn, "plan", &raw, &n,
-                      c->object_max < c->memory_max / 32
-                          ? c->object_max
-                          : c->memory_max / 32) ||
+                      ak_object_limit(c)) ||
         read_in_limit(txn, "plan-sha", &recorded_sha, &sn, 64) || sn != 64 ||
         ak_json_parse(raw, n, &plan) || !ak_object(&plan, "plan"))
         goto done;
@@ -631,9 +702,7 @@ static apkg_status recover_locked(apkg_ctx *c, apkg_result *result,
         goto done;
     if ((init && *name) || (!init && !ak_valid_name(name)) ||
         read_in_limit(txn, "new-state", &newstate, &nn,
-                      c->object_max < c->memory_max / 32
-                          ? c->object_max
-                          : c->memory_max / 32) ||
+                      ak_object_limit(c)) ||
         ak_json_parse(newstate, nn, &newjson) || !ak_object(&newjson, "root"))
         goto done;
     {
@@ -678,9 +747,7 @@ static apkg_status recover_locked(apkg_ctx *c, apkg_result *result,
         int installed, files;
         size_t i, last = 0;
         if (read_in_limit(txn, "old-state", &oldstate, &on,
-                          c->object_max < c->memory_max / 32
-                              ? c->object_max
-                              : c->memory_max / 32))
+                          ak_object_limit(c)))
             goto done;
         ak_hash(oldstate, on, &hash);
         ak_tohex(hash.bytes, 32, actual);
@@ -730,9 +797,7 @@ static apkg_status recover_locked(apkg_ctx *c, apkg_result *result,
             if (exact_state(state, newstate, nn)) {
                 if (exact_state(state, oldstate, on) ||
                     state_publish(state, txn,
-                                  c->object_max < c->memory_max / 32
-                                      ? c->object_max
-                                      : c->memory_max / 32))
+                                  ak_object_limit(c)))
                     goto done;
             }
             if (aside_clear(state))
@@ -1091,9 +1156,7 @@ apkg_status apkg_execute(apkg_ctx *c, const apkg_plan *p, apkg_approval *a,
                 goto fail;
         }
     } else if (state_publish(state, txn,
-                             c->object_max < c->memory_max / 32
-                                 ? c->object_max
-                                 : c->memory_max / 32))
+                             ak_object_limit(c)))
         goto fail;
     if (ak_sync_dir(c->root) || ak_fault(5))
         goto fail;

@@ -15,6 +15,15 @@ typedef struct {
 } ak_identity;
 #define AK_PATH 4096
 #define AK_MAX 16777216u
+/* The largest single record a context holds (descriptor, root state, plan,
+ * journal and history records) is this fraction of its working-memory
+ * budget, and never above max_object_bytes: 8 MiB of the default 64 MiB.
+ * Planning holds several parsed copies of the largest record at once; on
+ * the host the heap peaks near twenty times its size. A larger budget
+ * (apkg_client_memory, --memory) admits larger file lists, up to AK_MAX. */
+#ifndef AK_OBJECT_SHARE
+#define AK_OBJECT_SHARE 8
+#endif
 /* Tokens of one canonical object. A 16 MiB channel snapshot of system
  * packages (about 13 tokens per listed file) stays under it; the token array
  * grows with the object, so small objects never pay for the bound. At 32
@@ -25,8 +34,17 @@ typedef struct {
  * counted once per entry: the materialized tree never exceeds the largest
  * PKG/1 envelope. */
 #define AK_TREE_MAX 2147483647u
+/* The largest single record a context holds in memory: descriptor, root
+ * state, plan, journal record, retained history. */
+size_t ak_object_limit(const apkg_ctx *);
+/* APKG_LIMIT with a message that names the record and the bound. */
+apkg_status ak_limit_fail(const apkg_ctx *, apkg_error **, const char *what,
+                          const char *subject);
+/* Offsets fit 32 bits: no object exceeds AK_MAX. Half the size of size_t
+ * fields on a 64-bit system, and the token array is most of the memory a
+ * parsed file list takes. */
 typedef struct {
-    size_t start, end, next;
+    uint32_t start, end, next;
     char type;
 } ak_token;
 typedef struct {
@@ -378,6 +396,9 @@ struct apkg_ctx {
      * the last set verified by this context is not re-verified. */
     int records_verified;
     apkg_digest records_digest;
+    /* Likewise the installed entries of the last state read in full. */
+    int state_verified;
+    apkg_digest state_digest;
     char store[AK_PATH]; /* "" keeps the stores beside the root */
     /* Planning input: later plans may replace unowned files that stand in
      * the way of a system package. Recorded in every such plan. */
@@ -497,9 +518,10 @@ apkg_status ak_policy_delta(const char *before_state, const char *after_state,
 apkg_status ak_plan_records(apkg_ctx *, const apkg_snapshot *, const char *,
                             apkg_plan_kind, const char *, apkg_plan **,
                             apkg_error **);
+/* root_state, its root_id (32 hex digits), package or NULL, target name. */
 apkg_status ak_make_plan(apkg_ctx *, const apkg_snapshot *, const char *,
-                         const char *, const char *, apkg_plan **,
-                         apkg_error **);
+                         const char *, const char *, const char *,
+                         apkg_plan **, apkg_error **);
 apkg_status ak_origin_check(apkg_ctx *, const ak_json *, int,
                             const apkg_observer *);
 apkg_status ak_plan_bind(apkg_ctx *, apkg_plan *, const apkg_package *const *,

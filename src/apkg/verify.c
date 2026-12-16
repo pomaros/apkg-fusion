@@ -9,13 +9,63 @@ static int array(const ak_json *j) {
     int body = ak_member(j, 0, "body");
     return ak_member(j, body < 0 ? 0 : body, "files");
 }
-static int find(const ak_json *j, int list, const char *path) {
+/* The paths of one file list, sorted once: each lookup is a binary search,
+ * so a report over thousands of files stays linear in them. */
+typedef struct {
+    ak_tree_row *rows;
+    size_t count;
+} path_index;
+static int row_compare(const void *a, const void *b) {
+    return strcmp(((const ak_tree_row *)a)->path,
+                  ((const ak_tree_row *)b)->path);
+}
+static void index_free(path_index *x) {
+    for (size_t i = 0; i < x->count; i++)
+        free(x->rows[i].path);
+    free(x->rows);
+    x->rows = NULL;
+    x->count = 0;
+}
+static apkg_status index_build(const ak_json *j, int list, path_index *x) {
+    size_t n = 0, i;
+    x->rows = NULL;
+    x->count = 0;
     if (list < 0)
-        return -1;
-    for (size_t i = (size_t)list + 1; i < j->tokens[list].next;
-         i = j->tokens[i].next)
-        if (ak_equal(j, ak_member(j, (int)i, "path"), path))
-            return (int)i;
+        return APKG_OK;
+    for (i = (size_t)list + 1; i < j->tokens[list].next; i = j->tokens[i].next)
+        n++;
+    x->rows = calloc(n ? n : 1, sizeof *x->rows);
+    if (!x->rows)
+        return APKG_NOMEM;
+    for (i = (size_t)list + 1; i < j->tokens[list].next;
+         i = j->tokens[i].next) {
+        char path[AK_PATH];
+        if (ak_string(j, ak_member(j, (int)i, "path"), path, sizeof path)) {
+            index_free(x);
+            return APKG_INVALID;
+        }
+        if (!(x->rows[x->count].path = ak_copy(path, strlen(path)))) {
+            index_free(x);
+            return APKG_NOMEM;
+        }
+        x->rows[x->count++].token = (int)i;
+    }
+    if (x->count > 1)
+        qsort(x->rows, x->count, sizeof *x->rows, row_compare);
+    return APKG_OK;
+}
+static int find(const path_index *x, const char *path) {
+    size_t lo = 0, hi = x->count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        int c = strcmp(x->rows[mid].path, path);
+        if (!c)
+            return x->rows[mid].token;
+        if (c < 0)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
     return -1;
 }
 static int same(const ak_json *expected, int x, const ak_json *live, int y) {
@@ -61,7 +111,7 @@ apkg_status apkg_client_verify(const char *root, const char *name,
     apkg_inspection *inspection = NULL;
     ak_json expected = {0}, live = {0};
     ak_buf rows = {0}, report = {0};
-    rows.max = report.max = 65535;
+    path_index expected_index = {0}, live_index = {0};
     char *tree = NULL, path[AK_PATH];
     ak_identity identity;
     uint64_t ok = 0, changed = 0, missing = 0, unknown = 0;
@@ -74,6 +124,10 @@ apkg_status apkg_client_verify(const char *root, const char *name,
         code = snapshot->view.state == APKG_ROOT_PENDING
                    ? APKG_RECOVERY_REQUIRED
                    : APKG_POLICY;
+    /* One line per listed file: the report is bounded as any other record
+     * the context holds, not by a fixed size. */
+    if (!code)
+        rows.max = report.max = ak_object_limit(ctx);
     size_t matched = SIZE_MAX;
     for (size_t i = 0; !code && i < snapshot->nrows; i++) {
         if (strcmp(name, snapshot->rows[i].name.value.data))
@@ -105,7 +159,6 @@ apkg_status apkg_client_verify(const char *root, const char *name,
         /* Placed per file in the root: only the signed list is compared,
          * neighbours in shared directories are not this package's. */
         uint64_t counts[4] = {0};
-        rows.max = report.max = ctx->object_max;
         code = ak_place_verify(ctx, &expected, observer, counts, &rows);
         if (!code && rows.bad)
             code = (apkg_status)rows.bad;
@@ -135,9 +188,7 @@ apkg_status apkg_client_verify(const char *root, const char *name,
         code = APKG_LIMIT;
     if (!code)
         code = ak_tree_read(path,
-                            ctx->object_max < ctx->memory_max / 32
-                                ? ctx->object_max
-                                : ctx->memory_max / 32,
+                            ak_object_limit(ctx),
                             &tree, &identity);
     if (!code) {
         int parsed = ak_json_parse(tree, strlen(tree), &live);
@@ -146,6 +197,10 @@ apkg_status apkg_client_verify(const char *root, const char *name,
     }
     int declarations = code ? -1 : array(&expected),
         actual = code ? -1 : array(&live);
+    if (!code)
+        code = index_build(&expected, declarations, &expected_index);
+    if (!code)
+        code = index_build(&live, actual, &live_index);
     for (size_t i = declarations < 0 ? 0 : (size_t)declarations + 1;
          !code && declarations >= 0 && i < expected.tokens[declarations].next;
          i = expected.tokens[i].next) {
@@ -159,7 +214,7 @@ apkg_status apkg_client_verify(const char *root, const char *name,
             code = APKG_INVALID;
             break;
         }
-        int at = find(&live, actual, relative),
+        int at = find(&live_index, relative),
             equal = at < 0 ? 0 : same(&expected, (int)i, &live, at);
         if (equal < 0) {
             code = APKG_NOMEM;
@@ -187,7 +242,7 @@ apkg_status apkg_client_verify(const char *root, const char *name,
             code = APKG_INVALID;
             break;
         }
-        if (find(&expected, declarations, relative) < 0) {
+        if (find(&expected_index, relative) < 0) {
             unknown++;
             ak_buf_add(&rows, "unknown %s\n", relative);
         }
@@ -224,11 +279,18 @@ finish:
     if (!code) {
         *out = report.data;
         report.data = NULL;
-    } else if (error && !*error)
-        ak_fail(error, code, "installed verification refused", name);
+    } else if (error && !*error) {
+        if (code == APKG_LIMIT && ctx)
+            ak_limit_fail(ctx, error, "the verification report or file list",
+                          name);
+        else
+            ak_fail(error, code, "installed verification refused", name);
+    }
     free(report.data);
     free(rows.data);
     free(tree);
+    index_free(&expected_index);
+    index_free(&live_index);
     ak_json_free(&expected);
     ak_json_free(&live);
     apkg_inspection_free(inspection);

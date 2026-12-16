@@ -395,6 +395,12 @@ build/libapkg-test.dylib: $(APKG_ENGINE) $(APKG_SERVICES) include/apkg.h include
 	@mkdir -p build
 	$(CC) -std=c99 -Wall -Wextra -Werror -O1 -DPKG_FS_LOCAL_ONLY -DAPKG_TESTING -fPIC -shared -Iinclude -Isrc/apkg $(APKG_ENGINE) $(APKG_SERVICES) -o $@
 
+# A synthetic SDK of 20,000 files built, installed, upgraded, interrupted,
+# recovered and removed; a few minutes, so outside test-fusion.
+.PHONY: test-large-package
+test-large-package: build/apkg build/libapkg-test.dylib
+	cd tests/apkg && python3 -m unittest -v large_package_scale
+
 .PHONY: test-system-staging
 test-system-staging: build/apkg build/libapkg-test.dylib
 	cd tests/apkg && python3 -m unittest -v test_system_staging

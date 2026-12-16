@@ -114,8 +114,13 @@ class Verify(unittest.TestCase):
             code, text = verify(root, name); self.assertEqual(code, 0)
             self.assertIn(name, text); self.assertEqual(worker(root, name), (0, text))
             for i in range(300): (root / name / ('p%03d-' % i + 'x' * 225)).write_bytes(b'personal')
-            self.assertEqual(verify(root, name), (3, None))
-            self.assertEqual(worker(root, name), (3, ''))
+            # Over 64 KiB: the whole report, as the context's record bound
+            # allows; ARexx refuses a result it cannot carry on its own side.
+            code, text = verify(root, name); self.assertEqual(code, 0)
+            self.assertGreater(len(text), 65536)
+            self.assertIn('unknown %s\n' % ('p299-' + 'x' * 225), text)
+            self.assertEqual(text.count('\nunknown p'), 300)
+            self.assertEqual(worker(root, name), (0, text))
             self.assertEqual((root / '.apkg/state').read_bytes(), before)
             self.assertEqual(len(list((root / name).iterdir())), 303)
 

@@ -155,8 +155,7 @@ apkg_status ak_lineage_read(apkg_ctx *c, const apkg_snapshot *s,
         (int)sizeof prefix)
         return APKG_LIMIT;
     size_t length = strlen(prefix),
-           max = c->object_max < c->memory_max / 32 ? c->object_max
-                                                    : c->memory_max / 32;
+           max = ak_object_limit(c);
     DIR *directory = opendir(parent);
     if (!directory)
         return errno == ENOENT ? APKG_OK : APKG_IO;

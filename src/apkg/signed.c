@@ -87,10 +87,9 @@ apkg_status apkg_package_read(apkg_ctx *c, apkg_bytes descriptor,
     *out = NULL;
     if (!c)
         return APKG_INVALID;
-    if (descriptor.size > c->object_max || signature.size > c->object_max ||
-        descriptor.size > c->memory_max / 32 ||
-        signature.size > c->memory_max / 32)
-        return ak_fail(e, APKG_LIMIT, "signed object exceeds budget", "");
+    if (descriptor.size > ak_object_limit(c) ||
+        signature.size > ak_object_limit(c))
+        return ak_limit_fail(c, e, "the signed descriptor", "");
     p = calloc(1, sizeof *p);
     if (!p)
         return APKG_NOMEM;

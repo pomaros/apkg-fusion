@@ -2134,6 +2134,26 @@ the root or refusing while a request waits. The AROS physical identity used
 by `--if-copied` (volume name, volume date, object key) still needs a target
 check on an installed system.
 
+## Large packages
+
+A package's size is bounded by the working-memory budget, not by a file
+count: records may take an eighth of it (8 MiB by default, 16 MiB at
+`--memory 128`), up from a 32nd. The bundle merge, the recovery tree check
+and installed verification no longer search their lists once per file, the
+source inventory and verification report lost their fixed 2 MiB and 64 KiB
+bounds, plan text no longer reserves 4.6 KiB per file, and `apkg-build`
+drops the classic client's 2,048-file bound for common-engine archives.
+Parsed tokens take half the memory, the state's installed entries are
+validated once per context, and planning parses the new state and each
+entry once less. ElevenSDK 1.0 (14,715 entries, 1.1 GB) builds, installs,
+verifies, upgrades, recovers after a kill and rebuilds from its ZIP with the
+default budget; the measurements are in
+[system packages](system-packages.md#limits). The
+[host case](../../tests/apkg/test_large_package.py) verifies a 4,081-file
+bundle and a named LIMIT refusal; `make test-large-package` runs a generated
+20,000-file SDK as a system package and as a bundle. AROS memory use still
+needs a target measurement.
+
 ## Recorded legacy relations
 
 The import maps recorded legacy relations instead of refusing them; see the
