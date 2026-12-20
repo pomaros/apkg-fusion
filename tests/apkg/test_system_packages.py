@@ -1214,6 +1214,174 @@ class SystemRecoveryGaps(unittest.TestCase):
             lib.apkg_close(c)
 
 
+def moded(path, text, mode, config=False):
+    return dict(payload(path, text, config), mode=str(mode))
+
+
+def mode_of(path):
+    return path.stat().st_mode & 0o777
+
+
+class SystemModes(unittest.TestCase):
+    """A signed mode reaches the file even when its bytes do not change, and
+    mode bits its user changed since the old list stay theirs."""
+
+    def tearDown(self):
+        lib.apkg_test_fault(0, 0)
+        lib.pkg_fs_test_replace(0, 0)
+
+    OLD = [folder('C'), moded('C/Wait', 'wait', 0o644), moded('C/Run', 'run-1', 0o644)]
+    NEW = [folder('C'), moded('C/Wait', 'wait', 0o755), moded('C/Run', 'run-2', 0o755)]
+
+    def test_a_mode_only_change_is_planned_and_applied(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, c = system_root(d)
+            apply(self, c, system(self.OLD))
+            self.assertEqual(mode_of(root / 'C/Wait'), 0o644)
+            before = (root / 'C/Wait').stat()
+            code, p, subject = plan(c, system(self.NEW, version='2.0'), 'upgrade')
+            self.assertEqual(code, 0, subject)
+            record = records(p)[0]
+            self.assertEqual((record['write'], record['overwrite'], record['bytes']), (['C/Run'], [], str(len('run-2'))))
+            self.assertEqual(record['modes'], [dict(mode='493', path='C/Wait')])
+            text = C.c_void_p()
+            self.assertEqual(lib.apkg_plan_format(p, C.byref(text)), 0)
+            self.assertIn('Set mode C/Wait; mode 493 (755)\n', owned_text(text))
+            self.assertEqual(run_plan(c, p), (0, COMMITTED))
+            lib.apkg_plan_free(p)
+            self.assertEqual((mode_of(root / 'C/Wait'), mode_of(root / 'C/Run')), (0o755, 0o755))
+            after = (root / 'C/Wait').stat()
+            self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))   # not rewritten
+            self.assertIn('\nok 3\nchanged 0\nedited 0\nmissing 0\n', verify(root)[1])
+            lib.apkg_close(c)
+
+    def test_a_mode_changed_after_the_preview_is_stale(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, c = system_root(d)
+            apply(self, c, system(self.OLD))
+            code, p, subject = plan(c, system(self.NEW, version='2.0'), 'upgrade')
+            self.assertEqual(code, 0, subject)
+            state = (root / '.apkg/state').read_bytes()
+            (root / 'C/Wait').chmod(0o600)
+            self.assertEqual(run_plan(c, p), (STALE, 0))
+            self.assertEqual((root / '.apkg/state').read_bytes(), state)
+            self.assertEqual(mode_of(root / 'C/Wait'), 0o600)
+            lib.apkg_plan_free(p)
+            lib.apkg_close(c)
+
+    def test_mode_bits_a_user_changed_stay_theirs_until_repair(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, c = system_root(d)
+            apply(self, c, system([folder('C'), moded('C/Tool', 'tool', 0o755), moded('C/Lib', 'lib', 0o644),
+                                   moded('C/Bin', 'bin-1', 0o755), moded('C/Same', 'same', 0o644),
+                                   folder('S'), moded('S/Prefs', 'prefs', 0o644, True)]))
+            for path, mode in (('C/Tool', 0o700), ('C/Lib', 0o600), ('C/Bin', 0o700), ('S/Prefs', 0o600)):
+                (root / path).chmod(mode)
+            record = apply(self, c, system([folder('C'), moded('C/Tool', 'tool', 0o755), moded('C/Lib', 'lib', 0o755),
+                                            moded('C/Bin', 'bin-2', 0o755), moded('C/Same', 'same', 0o755),
+                                            folder('S'), moded('S/Prefs', 'prefs', 0o644, True)], version='2.0'), 'upgrade')
+            # C/Lib: group and other read were removed by hand and stay removed;
+            # the execute bits the new list adds arrive. C/Bin is written with
+            # its user's bits. C/Same had no edit: it takes the signed mode.
+            self.assertEqual(record['write'], ['C/Bin'])
+            self.assertEqual(record['modes'], [dict(mode=str(0o700), path='C/Bin'), dict(mode=str(0o711), path='C/Lib'),
+                                               dict(mode='493', path='C/Same')])
+            self.assertEqual({p: mode_of(root / p) for p in ('C/Tool', 'C/Lib', 'C/Bin', 'C/Same', 'S/Prefs')},
+                             {'C/Tool': 0o700, 'C/Lib': 0o711, 'C/Bin': 0o700, 'C/Same': 0o755, 'S/Prefs': 0o600})
+            self.assertEqual((root / 'C/Bin').read_text(), 'bin-2')
+            code, report = verify(root)
+            self.assertEqual(code, 0)
+            self.assertIn('\nok 3\nchanged 3\nedited 1\nmissing 0\n', report)
+            for line in ('changed C/Tool [mode 700, signed 755]', 'changed C/Lib [mode 711, signed 755]',
+                         'changed C/Bin [mode 700, signed 755]', 'ok C/Same',
+                         'edited S/Prefs [configuration] [mode 600, signed 644]'):
+                self.assertIn(line + '\n', report)
+            # Repair restores the signed mode of an ordinary file; a
+            # configuration file's mode stays its user's.
+            code, p = op(c, 'repair', 'aros-system')
+            self.assertEqual(code, 0)
+            record = records(p)[0]
+            self.assertEqual((record['write'], record['overwrite'], record['keep']), ([], [], []))
+            self.assertEqual(record['modes'], [dict(mode='493', path=p) for p in ('C/Bin', 'C/Lib', 'C/Tool')])
+            self.assertEqual(run_plan(c, p), (0, COMMITTED))
+            lib.apkg_plan_free(p)
+            self.assertEqual({p: mode_of(root / p) for p in ('C/Tool', 'C/Lib', 'C/Bin', 'S/Prefs')},
+                             {'C/Tool': 0o755, 'C/Lib': 0o755, 'C/Bin': 0o755, 'S/Prefs': 0o600})
+            self.assertIn('\nok 6\nchanged 0\nedited 1\nmissing 0\n', verify(root)[1])
+            lib.apkg_close(c)
+
+    def test_install_gives_an_identical_unowned_file_its_signed_mode(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, c = system_root(d, populate={'C/Wait': 'wait'})
+            (root / 'C/Wait').chmod(0o600)
+            record = apply(self, c, system([folder('C'), moded('C/Wait', 'wait', 0o755)]))
+            self.assertEqual((record['write'], record['taken'], record['modes']), ([], [], [dict(mode='493', path='C/Wait')]))
+            self.assertEqual(mode_of(root / 'C/Wait'), 0o755)
+            lib.apkg_close(c)
+
+    def prepared(self, d):
+        root, c = system_root(d)
+        apply(self, c, system(self.OLD))
+        code, p, subject = plan(c, system(self.NEW, version='2.0'), 'upgrade')
+        self.assertEqual(code, 0, subject)
+        code, a = approve(c, p)
+        return root, c, p, a
+
+    def test_an_interrupted_mode_change_rolls_forward(self):
+        # Decision, file replaced, mode set, all system steps, state published.
+        for point in (4, 203, 210, 206, 5):
+            with self.subTest(point=point), tempfile.TemporaryDirectory() as d:
+                root, c, p, a = self.prepared(d)
+                pid = os.fork()
+                if pid == 0:
+                    lib.apkg_test_fault_after(point, 2, 0)
+                    execute(c, p, a)
+                    os._exit(98)
+                self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 99)
+                self.assertEqual(root_state(c), PENDING)
+                self.assertEqual(mode_of(root / 'C/Wait'), 0o755 if point in (210, 206, 5) else 0o644)
+                self.assertEqual(recover(c), (0, COMMITTED))
+                self.assertEqual((mode_of(root / 'C/Wait'), mode_of(root / 'C/Run')), (0o755, 0o755))
+                self.assertIn('\nok 3\nchanged 0\nedited 0\nmissing 0\n', verify(root)[1])
+                self.assertEqual(recover(c), (0, 0))
+                lib.apkg_close(c)
+
+    def test_a_file_edited_while_pending_keeps_its_mode_and_is_recorded(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, c, p, a = self.prepared(d)
+            lib.apkg_test_fault(203, 1)
+            self.assertEqual(execute(c, p, a), (RECOVERY, NEEDS_RECOVERY))
+            lib.apkg_test_fault(0, 0)
+            (root / 'C/Wait').write_text('edited while pending')
+            self.assertEqual(recover(c), (0, COMMITTED))
+            self.assertEqual(mode_of(root / 'C/Wait'), 0o644)
+            history = [h for h in Path(d).iterdir() if '.apkg-history.' in h.name and (h / 'kept').exists()]
+            self.assertEqual([(h / 'kept').read_text() for h in history], ['C/Wait\n'])
+            lib.apkg_close(c)
+
+    def test_a_record_from_before_modes_still_recovers(self):
+        # A transaction an older client decided and left pending.
+        with tempfile.TemporaryDirectory() as d:
+            root, c = system_root(d)
+            apply(self, c, system(self.OLD))
+            code, p, subject = plan(c, system([folder('C'), moded('C/Wait', 'wait', 0o644),
+                                               moded('C/Run', 'run-2', 0o644)], version='2.0'), 'upgrade')
+            self.assertEqual(records(p)[0]['modes'], [])
+            code, a = approve(c, p)
+            lib.apkg_test_fault(4, 1)
+            self.assertEqual(execute(c, p, a), (RECOVERY, NEEDS_RECOVERY))
+            lib.apkg_test_fault(0, 0)
+            journal = Path(str(root) + '.apkg-transaction')
+            document = (journal / 'plan').read_bytes()
+            self.assertEqual(document.count(b'"modes":[],'), 1)
+            document = document.replace(b'"modes":[],', b'')
+            (journal / 'plan').write_bytes(document)
+            (journal / 'plan-sha').write_text(hashlib.sha256(document).hexdigest())
+            self.assertEqual(recover(c), (0, COMMITTED))
+            self.assertEqual((root / 'C/Run').read_text(), 'run-2')
+            lib.apkg_close(c)
+
+
 def install_plan_refused(c, s):
     data = descriptor(name='late')
     code, pkg = package(c, data, sign(data))

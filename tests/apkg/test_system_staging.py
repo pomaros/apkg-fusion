@@ -59,8 +59,10 @@ class Staging(unittest.TestCase):
             self.assertIn('system=' + state, result.stdout.splitlines())
 
     def publish(self, version):
-        source = drawer(self.d, {'C/Copy': version, 'C/List': version,
+        source = drawer(self.d, {'C/Copy': version, 'C/List': version, 'C/Wait': 'same bytes',
                                  'S/Startup': 'default-' + version}, name='sys' + version)
+        # Identical bytes in every build; only the first lacks the execute bits.
+        (source / 'C/Wait').chmod(0o644 if version == '1.0' else 0o755)
         manifest = toml(NAME, version, ['S/Startup']).replace('v11', 'v1')
         source.with_name(source.name + '.arospkg.toml').write_text(manifest)
         archive = self.d / (version + '.pkg')
@@ -84,6 +86,7 @@ class Staging(unittest.TestCase):
         self.publish('1.0')
         self.ok(cli('channel-update', self.root, self.channel, CHANNEL, NAME,
                     '--target', TARGET, '--policy', self.policy, '--yes'))
+        self.assertEqual((self.root / 'C/Wait').stat().st_mode & 0o777, 0o644)
         (self.root / 'S/Startup').write_text('my settings')
         (self.root / 'C/User').write_text('mine')
         self.before = self.state.read_bytes()
@@ -110,6 +113,7 @@ class Staging(unittest.TestCase):
         self.assertFalse(self.pending.exists())
         for name in ('Copy', 'List'):
             self.assertEqual((self.root / 'C' / name).read_text(), '2.0')
+        self.assertEqual((self.root / 'C/Wait').stat().st_mode & 0o777, 0o755)
         self.assertEqual((self.root / 'S/Startup').read_text(), 'my settings')
         self.assertEqual((self.root / 'C/User').read_text(), 'mine')
         report = cli('verify', self.root, NAME, '--store', self.work / 'Store')

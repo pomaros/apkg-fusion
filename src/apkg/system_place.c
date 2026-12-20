@@ -137,13 +137,14 @@ int ak_placement_valid(const ak_json *j, int token) {
 enum { LIVE_ABSENT, LIVE_FILE, LIVE_DIRECTORY, LIVE_OTHER };
 static apkg_status live_read(const char *root, const char *relative,
                              char *full, int *kind, char sha[65],
-                             uint64_t *size) {
+                             uint64_t *size, uint64_t *mode) {
     struct stat st;
     unsigned char head[64];
     size_t head_size = 0;
     apkg_status code;
     sha[0] = 0;
     *size = 0;
+    *mode = 0;
     if (ak_path(full, root, relative))
         return APKG_LIMIT;
     if (lstat(full, &st)) {
@@ -160,6 +161,7 @@ static apkg_status live_read(const char *root, const char *relative,
         *kind = LIVE_OTHER;
         return APKG_OK;
     }
+    *mode = (uint64_t)(st.st_mode & 0777);
     code = ak_stream_hash(full, size, sha, head, &head_size);
     if (code == APKG_NOT_FOUND)
         code = APKG_STALE; /* it was there a moment ago */
@@ -355,6 +357,54 @@ static void list_write(ak_buf *b, pathlist *list) {
     for (size_t i = 0; i < list->count; i++)
         ak_buf_add(b, "%s\"%s\"", i ? "," : "", list->paths[i]);
 }
+/* Files whose mode the transaction sets to something other than what a write
+ * with the signed mode alone would leave: a file that already holds its
+ * signed bytes, or a file whose user changed some mode bits. */
+typedef struct {
+    const char *path;
+    uint64_t mode;
+} moded;
+typedef struct {
+    moded *items;
+    size_t count, capacity;
+} modelist;
+static int moded_compare(const void *a, const void *b) {
+    return strcmp(((const moded *)a)->path, ((const moded *)b)->path);
+}
+static apkg_status modes_add(modelist *list, const char *path, uint64_t mode) {
+    if (list->count == list->capacity) {
+        size_t capacity = list->capacity ? list->capacity * 2 : 16;
+        moded *grown = calloc(capacity, sizeof *grown);
+        if (!grown)
+            return APKG_NOMEM;
+        if (list->count)
+            memcpy(grown, list->items, list->count * sizeof *grown);
+        free(list->items);
+        list->items = grown;
+        list->capacity = capacity;
+    }
+    list->items[list->count].path = path;
+    list->items[list->count++].mode = mode;
+    return APKG_OK;
+}
+static void modes_write(ak_buf *b, modelist *list) {
+    if (list->count > 1)
+        qsort(list->items, list->count, sizeof *list->items, moded_compare);
+    for (size_t i = 0; i < list->count; i++)
+        ak_buf_add(b, "%s{\"mode\":\"%" PRIu64 "\",\"path\":\"%s\"}",
+                   i ? "," : "", list->items[i].mode, list->items[i].path);
+}
+/* Mode bits are merged one by one, the rule payload metadata states for
+ * protection bits: a bit the live file no longer has as the old signed list
+ * gave it was changed by its user and stays; every other bit takes the new
+ * signed value. */
+static uint64_t mode_merge(uint64_t before, uint64_t next, uint64_t live) {
+    uint64_t changed = (before ^ live) & 0777;
+    return ((next & ~changed) | (live & changed)) & 0777;
+}
+static int file_mode(const ak_json *j, int entry, uint64_t *mode) {
+    return ak_u64(j, ak_member(j, entry, "mode"), mode) || *mode > 0777;
+}
 static apkg_status refuse(apkg_error **e, apkg_status code, const char *why,
                           const char *subject) {
     if (e && !*e)
@@ -415,6 +465,7 @@ static apkg_status participant(apkg_ctx *c, ak_installed old, int old_entry,
     const ak_json *oj = old.j, *nj = next.j;
     table was = {0}, now = {0}, created = {0}, foreign = {0};
     pathlist lists[L_COUNT];
+    modelist modes = {0};
     const char **retyped = NULL; /* folded directories that become files */
     size_t nretyped = 0, io = 0, in = 0;
     char *full = malloc(AK_PATH), *scratch = malloc(AK_PATH);
@@ -450,6 +501,12 @@ static apkg_status participant(apkg_ctx *c, ak_installed old, int old_entry,
         if (code)                                                              \
             goto done;                                                         \
     } while (0)
+#define MODE(value, target)                                                    \
+    do {                                                                       \
+        code = modes_add(&modes, value, target);                               \
+        if (code)                                                              \
+            goto done;                                                         \
+    } while (0)
     while (!code && (io < was.count || in < now.count)) {
         int order = io >= was.count   ? 1
                     : in >= now.count ? -1
@@ -462,7 +519,7 @@ static apkg_status participant(apkg_ctx *c, ak_installed old, int old_entry,
         int old_file = o && !o->directory, kind, inside = 0;
         int was_created = table_find(&created, fold) != NULL;
         char live[65], sha[65] = "", before[65] = "";
-        uint64_t live_size, size = 0;
+        uint64_t live_size, size = 0, live_mode, mode = 0, old_mode = 0;
         if (order <= 0)
             io++;
         if (order >= 0)
@@ -476,7 +533,8 @@ static apkg_status participant(apkg_ctx *c, ak_installed old, int old_entry,
             size_t length = strlen(retyped[r]);
             inside = !strncmp(fold, retyped[r], length) && fold[length] == '/';
         }
-        code = live_read(c->root, path, full, &kind, live, &live_size);
+        code = live_read(c->root, path, full, &kind, live, &live_size,
+                         &live_mode);
         if (code)
             break;
         pkg_sha256_update(&observed, (const unsigned char *)path,
@@ -484,9 +542,17 @@ static apkg_status participant(apkg_ctx *c, ak_installed old, int old_entry,
         pkg_sha256_update(&observed, (const unsigned char *)"adfo" + kind, 1);
         pkg_sha256_update(&observed, (const unsigned char *)live,
                           strlen(live) + 1);
+        if (kind == LIVE_FILE) {
+            /* The mode decides too: it is part of what was approved. */
+            char text[8];
+            snprintf(text, sizeof text, "%03" PRIo64, live_mode);
+            pkg_sha256_update(&observed, (const unsigned char *)text,
+                              strlen(text) + 1);
+        }
         if (old_file &&
-            ak_string(oj, ak_member(oj, o->token, "sha256"), before,
-                      sizeof before)) {
+            (ak_string(oj, ak_member(oj, o->token, "sha256"), before,
+                       sizeof before) ||
+             file_mode(oj, o->token, &old_mode))) {
             code = APKG_INVALID;
             break;
         }
@@ -517,7 +583,8 @@ static apkg_status participant(apkg_ctx *c, ak_installed old, int old_entry,
                 ak_equal(nj, ak_member(nj, n->token, "config"), "preserve");
             if (ak_string(nj, ak_member(nj, n->token, "sha256"), sha,
                           sizeof sha) ||
-                ak_u64(nj, ak_member(nj, n->token, "size"), &size)) {
+                ak_u64(nj, ak_member(nj, n->token, "size"), &size) ||
+                file_mode(nj, n->token, &mode)) {
                 code = APKG_INVALID;
                 break;
             }
@@ -539,11 +606,24 @@ static apkg_status participant(apkg_ctx *c, ak_installed old, int old_entry,
                 ADD(L_WRITE, path);
                 bytes += size;
             } else if (!strcmp(live, sha)) {
-                /* Already the signed bytes: owned without a write. */
+                /* Already the signed bytes: owned without a write, and given
+                 * the mode the new list signs. Repair restores the signed
+                 * mode of an ordinary file and leaves a configuration file's
+                 * mode to its user; an upgrade keeps the bits a user changed
+                 * since the old list. */
+                uint64_t target = repair    ? (preserve ? live_mode : mode)
+                                  : old_file ? mode_merge(old_mode, mode,
+                                                          live_mode)
+                                             : mode;
+                if (target != live_mode)
+                    MODE(path, target);
             } else if (old_file) {
                 if (!repair && !strcmp(live, before)) {
+                    uint64_t target = mode_merge(old_mode, mode, live_mode);
                     ADD(L_WRITE, path);
                     bytes += size;
+                    if (target != mode)
+                        MODE(path, target);
                 } else if (preserve)
                     ADD(L_KEEP, path);
                 else {
@@ -588,6 +668,7 @@ static apkg_status participant(apkg_ctx *c, ak_installed old, int old_entry,
             ADD(L_RMDIR, path);
     }
 #undef ADD
+#undef MODE
     if (code)
         goto done;
     /* Bytes to place must be in the store. Inline bytes of a development
@@ -624,6 +705,8 @@ static apkg_status participant(apkg_ctx *c, ak_installed old, int old_entry,
     list_write(&out, &lists[L_DIRECTORIES]);
     ak_buf_add(&out, "],\"keep\":[");
     list_write(&out, &lists[L_KEEP]);
+    ak_buf_add(&out, "],\"modes\":[");
+    modes_write(&out, &modes);
     ak_buf_add(&out,
                "],\"name\":\"%s\",\"observed\":\"%s\",\"operation\":\"%s\","
                "\"overwrite\":[",
@@ -650,6 +733,7 @@ static apkg_status participant(apkg_ctx *c, ak_installed old, int old_entry,
 done:
     for (int i = 0; i < L_COUNT; i++)
         free(lists[i].paths);
+    free(modes.items);
     free(out.data);
     free(retyped);
     free(full);
@@ -931,9 +1015,34 @@ apkg_status ak_place_plan(apkg_ctx *c, ak_installed old, ak_installed next,
     ak_json_free(&trust);
     return code;
 }
-/* The record names only paths; shapes are checked before anything acts. */
+/* The record names paths, and the modes of `modes`; shapes are checked
+ * before anything acts. A record written before `modes` existed has none. */
+static int modes_valid(const ak_json *j, int list, char *path,
+                       char *previous) {
+    static const char *const fields[] = {"mode", "path"};
+    *previous = 0;
+    if (list < 0)
+        return 1;
+    if (j->tokens[list].type != '[')
+        return 0;
+    for (size_t p = (size_t)list + 1; p < j->tokens[list].next;
+         p = j->tokens[p].next) {
+        uint64_t mode;
+        if (!ak_fields(j, (int)p, fields, 2) || file_mode(j, (int)p, &mode) ||
+            ak_string(j, ak_member(j, (int)p, "path"), path, AK_PATH) ||
+            !ak_valid_path(path) || ak_system_path_reserved(path) ||
+            (*previous && strcmp(previous, path) >= 0))
+            return 0;
+        strcpy(previous, path);
+    }
+    return 1;
+}
 int ak_place_records_valid(const ak_json *j, int array) {
     static const char *const fields[] = {
+        "bytes",    "clear",     "delete",    "directories", "keep",
+        "modes",    "name",      "observed",  "operation",   "overwrite",
+        "release",  "rmdir",     "takeover",  "taken",       "write"};
+    static const char *const before_modes[] = {
         "bytes",   "clear",    "delete",    "directories", "keep",
         "name",    "observed", "operation", "overwrite",   "release",
         "rmdir",   "takeover", "taken",     "write"};
@@ -956,7 +1065,9 @@ int ak_place_records_valid(const ak_json *j, int array) {
         char name[256], text[65];
         unsigned char digest[32];
         uint64_t bytes;
-        if (!ak_fields(j, (int)i, fields, 14) ||
+        if ((!ak_fields(j, (int)i, fields, 15) &&
+             !ak_fields(j, (int)i, before_modes, 14)) ||
+            !modes_valid(j, ak_member(j, (int)i, "modes"), path, previous) ||
             ak_string(j, ak_member(j, (int)i, "name"), name, sizeof name) ||
             !ak_valid_name(name) ||
             ak_u64(j, ak_member(j, (int)i, "bytes"), &bytes) ||
@@ -1484,6 +1595,108 @@ static apkg_status remove_file(apply *a, const ak_json *oj, const table *was,
         return APKG_IO;
     return sync_change(a, a->full);
 }
+/* The `modes` of one record, by exact path in the record's ascending order. */
+static void modes_free(modelist *l) {
+    for (size_t i = 0; i < l->count; i++)
+        free((char *)l->items[i].path);
+    free(l->items);
+    memset(l, 0, sizeof *l);
+}
+static apkg_status modes_load(modelist *l, const ak_json *j, int record) {
+    int list = ak_member(j, record, "modes");
+    char *path;
+    apkg_status code = APKG_OK;
+    memset(l, 0, sizeof *l);
+    if (list < 0)
+        return APKG_OK; /* a record from before modes were planned */
+    if (!(path = malloc(AK_PATH)))
+        return APKG_NOMEM;
+    for (size_t i = (size_t)list + 1; !code && i < j->tokens[list].next;
+         i = j->tokens[i].next) {
+        uint64_t mode;
+        char *copy;
+        if (ak_string(j, ak_member(j, (int)i, "path"), path, AK_PATH) ||
+            file_mode(j, (int)i, &mode))
+            code = APKG_INVALID;
+        else if (!(copy = ak_copy(path, strlen(path))))
+            code = APKG_NOMEM;
+        else if ((code = modes_add(l, copy, mode)))
+            free(copy);
+    }
+    free(path);
+    if (code)
+        modes_free(l);
+    return code;
+}
+static const moded *modes_find(const modelist *l, const char *path) {
+    moded key = {path, 0};
+    return l->count ? bsearch(&key, l->items, l->count, sizeof *l->items,
+                              moded_compare)
+                    : NULL;
+}
+static int record_lists(const ak_json *plan, int record, const char *path) {
+    for (size_t k = 0; k < 3; k++) {
+        int l = ak_member(plan, record, placed_lists[k]);
+        for (size_t i = (size_t)l + 1; l >= 0 && i < plan->tokens[l].next;
+             i = plan->tokens[i].next)
+            if (ak_equal(plan, (int)i, path))
+                return 1;
+    }
+    return 0;
+}
+/* Give each file of `modes` its planned mode. A file placed by this
+ * transaction already has it. A file that no longer holds its signed bytes
+ * was edited after the approval: its mode stays its user's, and a file the
+ * transaction did not write is recorded as kept. */
+static apkg_status apply_modes(apply *a, const ak_json *plan, int record,
+                               const ak_json *nj, const table *now,
+                               const modelist *modes) {
+    for (size_t i = 0; i < modes->count; i++) {
+        const moded *m = &modes->items[i];
+        const row *n = table_find_path(now, m->path, a->scratch);
+        struct stat st;
+        unsigned char head[64];
+        size_t head_size = 0;
+        uint64_t size;
+        char sha[65], actual[65];
+        int present, fd;
+        apkg_status code;
+        if (!n || n->directory ||
+            ak_string(nj, ak_member(nj, n->token, "sha256"), sha, sizeof sha) ||
+            ak_path(a->full, a->c->root, m->path))
+            return APKG_INVALID;
+        present = regular(a->full, &st);
+        if (present < 0)
+            return APKG_IO;
+        if (!present || (uint64_t)(st.st_mode & 0777) == m->mode)
+            continue;
+        code = ak_stream_hash(a->full, &size, actual, head, &head_size);
+        if (code)
+            return code;
+        if (strcmp(actual, sha)) {
+            if (!record_lists(plan, record, m->path))
+                ak_buf_add(&a->kept, "%s\n", m->path);
+            if (a->kept.bad)
+                return (apkg_status)a->kept.bad;
+            continue;
+        }
+        code = writable(a, a->full);
+        if (code)
+            return code;
+        if (chmod(a->full, (mode_t)m->mode))
+            return APKG_IO;
+        /* The mode is the file's metadata: flushed with the file. */
+        fd = open(a->full, O_RDONLY);
+        if (fd < 0 || fsync(fd)) {
+            if (fd >= 0)
+                close(fd);
+            return APKG_IO;
+        }
+        if (close(fd) || ak_fault(210))
+            return APKG_IO;
+    }
+    return APKG_OK;
+}
 /* Every step leaves the root one step closer and can run again: a file that
  * already holds the signed bytes is done, a dropped file that no longer
  * holds its old bytes stays, a directory that is not empty stays. */
@@ -1496,6 +1709,7 @@ apkg_status ak_place_apply(apkg_ctx *c, const ak_json *plan,
     apply a = {0};
     table now = {0}, was = {0};
     strings list = {0};
+    modelist modes = {0};
     char name[256];
     int system, parsed;
     apkg_status code = APKG_OK;
@@ -1612,12 +1826,15 @@ apkg_status ak_place_apply(apkg_ctx *c, const ak_json *plan,
                 strings_free(&list);
                 if (!code && ak_fault(201))
                     code = APKG_IO;
+                if (!code)
+                    code = modes_load(&modes, plan, (int)r);
                 for (size_t k = 0; k < 3 && !code; k++) {
                     code = strings_load(&list, plan, (int)r, placed_lists[k]);
                     for (size_t i = 0; !code && i < list.count; i++) {
                         const row *n = table_find_path(&now, list.paths[i],
                                                        a.scratch),
                                   *o;
+                        const moded *planned = modes_find(&modes, list.paths[i]);
                         char sha[65], old_sha[65];
                         uint64_t size, mode;
                         if (!n || n->directory ||
@@ -1638,7 +1855,8 @@ apkg_status ak_place_apply(apkg_ctx *c, const ak_json *plan,
                             code = APKG_INVALID;
                             break;
                         }
-                        code = place(&a, list.paths[i], sha, size, mode,
+                        code = place(&a, list.paths[i], sha, size,
+                                     planned ? planned->mode : mode,
                                      o && !o->directory ? old_sha : NULL,
                                      k < 2);
                         if (code)
@@ -1651,6 +1869,9 @@ apkg_status ak_place_apply(apkg_ctx *c, const ak_json *plan,
                     }
                     strings_free(&list);
                 }
+                if (!code)
+                    code = apply_modes(&a, plan, (int)r, nj, &now, &modes);
+                modes_free(&modes);
             } else if (pass == 1) {
                 code = strings_load(&list, plan, (int)r, "delete");
                 for (size_t i = 0; !code && i < list.count; i++) {
@@ -1714,6 +1935,7 @@ apkg_status ak_place_apply(apkg_ctx *c, const ak_json *plan,
         code = APKG_IO;
 done:
     strings_free(&list);
+    modes_free(&modes);
     table_free(&now);
     table_free(&was);
     for (size_t i = 0; i < a.nrestores; i++)
@@ -1821,6 +2043,23 @@ apkg_status ak_place_format(const apkg_plan *p, ak_buf *b) {
                 }
             }
         }
+        {
+            int list = ak_member(&system, (int)r, "modes");
+            for (size_t m = (size_t)list + 1;
+                 list >= 0 && m < system.tokens[list].next;
+                 m = system.tokens[m].next) {
+                char path[AK_PATH];
+                uint64_t mode;
+                if (ak_string(&system, ak_member(&system, (int)m, "path"), path,
+                              sizeof path) ||
+                    file_mode(&system, (int)m, &mode)) {
+                    code = APKG_INVALID;
+                    goto done;
+                }
+                ak_buf_add(b, "Set mode %s; mode %" PRIu64 " (%03" PRIo64 ")\n",
+                           path, mode, mode);
+            }
+        }
     }
 done:
     free(paths);
@@ -1847,7 +2086,7 @@ apkg_status ak_place_verify(apkg_ctx *c, const ak_json *descriptor,
          f < descriptor->tokens[files].next && !code;
          f = descriptor->tokens[f].next) {
         char live[65];
-        uint64_t size;
+        uint64_t size, live_mode, mode = 0;
         int kind, state, directory, config;
         if (ak_cancelled(observer)) {
             code = APKG_CANCELLED;
@@ -1858,11 +2097,15 @@ apkg_status ak_place_verify(apkg_ctx *c, const ak_json *descriptor,
             code = APKG_INVALID;
             break;
         }
-        code = live_read(c->root, path, full, &kind, live, &size);
+        code = live_read(c->root, path, full, &kind, live, &size, &live_mode);
         if (code)
             break;
         directory = ak_equal(descriptor, ak_member(descriptor, (int)f, "type"),
                              "directory");
+        if (!directory && file_mode(descriptor, (int)f, &mode)) {
+            code = APKG_INVALID;
+            break;
+        }
         config = ak_equal(descriptor, ak_member(descriptor, (int)f, "config"),
                           "preserve");
         if (kind == LIVE_ABSENT)
@@ -1871,15 +2114,22 @@ apkg_status ak_place_verify(apkg_ctx *c, const ak_json *descriptor,
             state = kind == LIVE_DIRECTORY ? 0 : 1;
         else if (kind == LIVE_FILE &&
                  ak_equal(descriptor, ak_member(descriptor, (int)f, "sha256"),
-                          live))
+                          live) &&
+                 live_mode == mode)
             state = 0;
         else
             state = config && kind == LIVE_FILE ? 2 : 1;
         counts[state]++;
-        ak_buf_add(rows, "%s %s%s\n",
+        ak_buf_add(rows, "%s %s%s",
                    (const char *const[]){"ok", "changed", "edited",
                                          "missing"}[state],
                    path, config ? " [configuration]" : "");
+        if (state && kind == LIVE_FILE && !directory && live_mode != mode &&
+            ak_equal(descriptor, ak_member(descriptor, (int)f, "sha256"), live))
+            /* The signed bytes with another mode. */
+            ak_buf_add(rows, " [mode %03" PRIo64 ", signed %03" PRIo64 "]",
+                       live_mode, mode);
+        ak_buf_add(rows, "\n");
     }
     free(path);
     free(full);

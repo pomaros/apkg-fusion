@@ -2156,7 +2156,7 @@ clients.
 | `src/apkg/client_update.c` | the request form and the unattended `apkg_client_channel_update` |
 | `src/apkg/client_mirror.c` | the verified channel mirror |
 
-`tests/apkg/test_system_packages.py` has 61 host cases:
+`tests/apkg/test_system_packages.py` has 70 host cases:
 
 - engine (18): placement among a user's files with modes and no staged tree;
   ownership of identical bytes without a write; conflict, takeover as a plan
@@ -2186,6 +2186,14 @@ clients.
   interrupted recovery; a replacement stopped between its renames finished
   under either primitive; a missing retained object; a first installation;
   recovery progress events;
+- modes (7): a mode-only change planned under `modes`, presented, applied in
+  place without a rewrite and verified; a mode changed after the preview is
+  stale; mode bits a user changed kept bit by bit through an upgrade, written
+  and unwritten files alike, reported by verify and restored by repair, a
+  preserved configuration's mode left alone; an identical unowned file given
+  its signed mode on install; process death before, during and after the mode
+  step rolled forward; a file edited while pending keeps its mode and is
+  recorded as kept; a pending record from before `modes` recovers;
 - scale (1): 4,000 files in 80 directories installed, verified and upgraded
   with default budgets, in about 4 s on the development host;
 - builder and clients (7): the drawer mapped to the root, builder refusals,
@@ -2193,16 +2201,18 @@ clients.
   `channel-update` from an absent root through an upgrade with the pinned
   policy, the same call over HTTP, its recovery of an interrupted transaction,
   and a channel that retains three 4,000-file builds (2.7 MB of metadata);
-- store (6): a store on another directory with nothing created in or beside
+- store (7): a store on another directory with nothing created in or beside
   the root but state, system files and journal history, pruned to the
-  installed version after install and after upgrade; explicit pruning that
+  installed version after install and after upgrade; an external store bound
+  to one root, which another root cannot prune; explicit pruning that
   removes only engine-named unreferenced files; refusal under a pending
   transaction; repair that names the missing bytes without the store and the
   updater that fetches them again; the updater finishing a pending placement
   whose objects were lost or corrupted; the library form;
-- mirror (4): a mirror made over the HTTP fixture and an install and an
+- mirror (5): a mirror made over the HTTP fixture and an install and an
   upgrade applied from it with the server stopped, the root untouched by
-  mirroring and nothing fetched twice; process death within the archive, after
+  mirroring and nothing fetched twice; a source repository and foreign
+  directories refused as destinations; process death within the archive, after
   it and before `current` moves; a damaged archive, a leftover partial file, a
   stale `current` and an altered snapshot replaced; a tampered transfer and a
   cancelled one publishing nothing.
@@ -2230,8 +2240,9 @@ Limits and open work:
 - Neither transport resumes a transfer. On AROS the inherited HTTP client
   writes a transfer to its own temporary file before the engine copies it to
   its destination, so a fetched archive briefly exists twice.
-- `amiga` metadata on a system package refuses, on hosts and natively; file
-  identity is the content hash and modes of unchanged files are not corrected.
+- `amiga` metadata on a system package refuses, on hosts and natively. File
+  identity is the content hash; a mode is set in place with `chmod`, which on
+  AROS replaces the protection bits beyond the mode as a write does.
 - A mirror carries one package; its dependencies are not mirrored.
 - PkgManager installs and upgrades system packages through the shared client
   but has no control for the takeover input, the store or the mirror.
@@ -2247,7 +2258,8 @@ Limits and open work:
 The [handoff](system-staging.md) uses the common mirror selection, channel
 plan, store and journal. The [host suite](../../tests/apkg/test_system_staging.py)
 covers a signed v1 fixture, offline application after stopping the HTTP
-server, interrupted placement and recovery, loss of the request or retained
+server, a file whose bytes stay and whose mode gains the execute bits,
+interrupted placement and recovery, loss of the request or retained
 objects, and a retry between commit and acknowledgement. Object restoration
 counts distinct digests when several files share the same content. Negative
 cases include policy and root mismatch, changed metadata, corrupt transfers,

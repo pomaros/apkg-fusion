@@ -73,8 +73,8 @@ static apkg_status run(apkg_ctx *c, apkg_plan *p, const apkg_client_update *u,
 }
 /* 1 when a repair plan would change something on disk. */
 static int repair_needed(const apkg_plan *p) {
-    static const char *const lists[] = {"clear", "directories", "overwrite",
-                                        "taken", "write"};
+    static const char *const lists[] = {"clear", "directories", "modes",
+                                        "overwrite", "taken", "write"};
     ak_json j = {0};
     int needed = 0;
     if (!p->system)
@@ -82,7 +82,7 @@ static int repair_needed(const apkg_plan *p) {
     if (ak_json_parse(p->system, strlen(p->system), &j))
         return 1;
     for (size_t r = 1; r < j.tokens[0].next; r = j.tokens[r].next)
-        for (size_t k = 0; k < 5; k++)
+        for (size_t k = 0; k < 6; k++)
             if (!ak_empty(&j, ak_member(&j, (int)r, lists[k])))
                 needed = 1;
     ak_json_free(&j);
