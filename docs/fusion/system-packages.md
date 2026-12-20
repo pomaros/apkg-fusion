@@ -486,7 +486,7 @@ the old spelling is left in place, unowned.
 |---|---|
 | Descriptor, state record and plan record | each within `min(max_object_bytes, max_memory_bytes / 32)`: 2 MiB with default budgets, about 8,000 listed files; up to the 16 MiB object ceiling with `max_memory_bytes` raised |
 | Tokens of one canonical object | 1,048,576, and no more than half of `max_memory_bytes` holds at 32 bytes each: `APKG_LIMIT` beyond |
-| Channel snapshot (`channel.json`) | the context's object limit, 16 MiB by default; it embeds the full descriptor of every retained build, about 250 bytes and 13 tokens per listed file |
+| Channel snapshot (`channel.json`) | the context's object limit, 16 MiB by default; it embeds the full descriptor of every retained build, about 250 bytes and 13 tokens per listed file; the publisher [retires old builds](channels.md#retiring-old-builds) with `--keep` |
 | Payload of one package | 2,147,483,647 bytes (PKG/1) |
 | Path | 4,095 bytes, 32 components, printable ASCII |
 

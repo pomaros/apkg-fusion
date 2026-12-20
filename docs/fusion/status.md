@@ -2271,6 +2271,24 @@ The client cross-links for AArch64 AROS v1 hosted and native. The running
 and startup from the updated volume still need target qualification. A host
 process exit cannot establish power-loss durability.
 
+## Channel retirement
+
+`tools/apkg-channel --keep N` [retires old builds](channels.md#retiring-old-builds)
+so that a channel of system packages stays under the 16 MiB snapshot bound.
+The [host suite](../../tests/apkg/test_channel_retirement.py) has four cases on
+real signed system-package archives: retirement in the same snapshot as a
+publication and on its own, per authority/name/target with a second target
+and a second package untouched, the sequence advanced by one and the new
+snapshot verified under the channel key, the archives of retired builds
+removed and only those, first days kept across the retirement of the build
+that recorded them, an unchanged publication and an empty retirement that do
+not move `current`, a root updated across the retirements by `channel-update`
+and `channel-mirror` (`ready`, then `current`), builds without a defined order
+refused, a build older than those kept refused, archives left by an
+interrupted retirement removed by the next one, and the refusals for a
+missing rule, a missing channel and an earlier day. Host only, as for the rest
+of the producer.
+
 ## Replacement without ReplaceObject
 
 The engine refused every install where DOS lacks `ReplaceObject`, which is every
