@@ -2362,6 +2362,33 @@ URLs and outputs writing nothing. The API case also runs through the built-in
 client (`make test-apkg-http-client`). The AROS build links it; no fetch has
 run on AROS yet.
 
+## Project search
+
+[`apkg discover`](channels.md#project-search) lists the projects a project
+index names for some words, with no root or trust and no index built in.
+Seven host cases ([`test_discover.py`](../../tests/apkg/test_discover.py))
+cover the encoded words and the listed rows, control characters, escape
+sequences and a `javascript:` address kept from the terminal, the service
+taken from `APKG_DISCOVER` and a refusal that sends nothing without one,
+canonical `--json` rows, rows beyond fifty counted, an empty answer, and
+refused templates, answers and servers. On AROS the command ran once on a
+PomAROS M1 (system of 2026-12-24, built with that system's SDK) against
+`http://amigadex.com/api/check?description={searchTerms}` and listed 15 rows.
+
+PkgManager lists the same answer in its
+[similar-projects window](channels.md#project-search). Its worker job
+([`pm_similar.c`](../../components/arospkg/src/pkgmanager/pm_similar.c)) is
+built with the engine on the host
+([`test_pm_similar.c`](../../tests/apkg/test_pm_similar.c)) and driven by five
+more cases of `test_discover.py`: the reader of the packed answer and the host
+name shown, rows reaching the window one line each, rows beyond fifty
+counted, an empty answer, and refusals that carry the reason and no answer.
+The window itself has no host test. On the same M1, `PkgManager --no-auto
+--similar cpython` with the `https://` form of that template listed 15
+projects with their links, and without `APKG_DISCOVER` it showed how to set
+one and started no job. Opening a listed link and a search made while another
+operation runs were not exercised there.
+
 ## Clean-workspace alpha scenario
 
 [`tests/apkg/test_alpha.py`](../../tests/apkg/test_alpha.py) runs the alpha's

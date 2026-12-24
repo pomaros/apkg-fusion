@@ -659,6 +659,51 @@ one byte per second for a minute. Redirects stop at five and never leave HTTPS.
 On success the size and SHA-256 are printed on standard error. The same call
 is `apkg_client_fetch` in the client API.
 
+## Project search
+
+`apkg discover WORDS... [--service TEMPLATE] [--json]` asks a project index
+which projects resemble the words and lists what it answers. It is not part of
+installation: no root, channel or trust policy is involved, a row installs
+nothing, and it names a project and the page it lives on.
+
+No index is built in. `TEMPLATE` is an `http://` or `https://` URL holding
+`{searchTerms}` once, as an OpenSearch description gives it; without
+`--service` it is read from the `APKG_DISCOVER` variable (on AROS
+`ENV:APKG_DISCOVER`, kept across restarts by `SetEnv SAVE`). With neither, the
+command refuses with status 5 and sends nothing. The words are percent-encoded
+as UTF-8, at most 400 bytes, and leave the machine only to that address.
+
+The index answers with JSON: an array of objects, or an object whose `items`
+is one. Of each object `full_name` or `name`, `description`, `url`,
+`platforms` and `score` (0 to 1) are read; other members are ignored. The
+answer is read by the [tolerant reader](../../src/apkg/loose_json.c), never by
+the reader of signed documents, and is limited to 1 MiB. At most 50 rows are
+kept and the rest are counted.
+
+Nothing the index sends is trusted. Every text becomes one line of printable
+ASCII: typographic dashes and quotes take their plain forms, other characters
+outside ASCII a question mark, control characters a space. An address is kept
+only when it is an `http://` or `https://` URL without spaces, quotes,
+credentials or a fragment. `--json` prints the rows as one canonical array
+with the members `description`, `name`, `platforms`, `score` (0 to 100 as
+text, or null) and `url`. The same call is `apkg_client_discover` in the
+client API.
+
+PkgManager makes the same call from a window of its own: **Similar...** under
+the list, or **Catalogue > Similar projects...**. The field starts with the
+words of the Search field, or else the selected application's name; opening
+the window sends nothing, and **Search** or Return sends the words. The window
+names the host they go to. Each project is listed with its name, how alike
+the index found it, its platforms, its description and the address of its
+page as a link, opened through `openurl.library` like every link of the
+program. The rows are not part of the catalogue: PkgManager compares them with
+nothing and installs none of them. The index is the same `APKG_DISCOVER`
+template, read at each search and at most 511 characters long; without one the
+window says how to set it and sends nothing. The request runs in the program's
+one worker, so a search waits for an operation under way, and it cannot be
+cancelled once sent. `PkgManager --similar WORDS` opens the window and searches
+at the start.
+
 ## Source-bound approved plans
 
 Packages selected from file/HTTP channels retain owned origin records. Fetch

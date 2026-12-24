@@ -151,6 +151,8 @@ apkg_status ak_http_path(const char *, const char *, char[AK_PATH]);
 int ak_http_url_open(const char *);
 /* A typed URL to an open file descriptor, bounded by stalls, not duration. */
 apkg_status ak_http_get_open(const char *, uint64_t, int, ak_import_progress *);
+apkg_status ak_http_get_typed(const char *, uint64_t, unsigned char **,
+                              size_t *);
 apkg_status ak_http_get(const char *, uint64_t, int, unsigned char **, size_t *,
                         ak_import_progress *);
 apkg_status ak_channel_metadata(apkg_ctx *, const apkg_channel *, uint64_t,
@@ -167,6 +169,23 @@ apkg_status ak_package_source(apkg_ctx *, const char *, const apkg_observer *,
                               apkg_package **, apkg_error **);
 int ak_text_path_valid(const char *, size_t);
 int ak_json_parse(const void *, size_t, ak_json *);
+/* JSON as other programs write it (loose_json.c): a tree of values, never
+ * used on signed input. type is one of { [ " 0 . t f n; a number keeps its
+ * text. */
+typedef struct ak_mj ak_mj;
+struct ak_mj {
+    char type;
+    char *key, *text;
+    ak_mj *child, *next;
+};
+int ak_mj_parse(const void *, size_t, ak_mj **);
+int ak_mj_parse_numbers(const void *, size_t, ak_mj **);
+void ak_mj_free(ak_mj *);
+const ak_mj *ak_mj_get(const ak_mj *object, const char *key);
+const char *ak_mj_text(const ak_mj *);
+int ak_mj_u64(const ak_mj *, uint64_t *);
+size_t ak_mj_count(const ak_mj *list);
+int ak_mj_only(const ak_mj *object, const char *const *allowed, size_t n);
 void ak_json_free(ak_json *);
 int ak_member(const ak_json *, int, const char *);
 int ak_string(const ak_json *, int, char *, size_t);

@@ -20,6 +20,7 @@
 #include "pm_plan.h"
 #include "pm_present.h"
 #include "pm_media.h"
+#include "pm_similar.h"
 #include <dos/dostags.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -63,7 +64,7 @@ enum { ID_SEARCH = 1, ID_INSTALL, ID_REMOVE, ID_UPDATE, ID_CANCEL, ID_SELECT, ID
        ID_SYSUPDATES, ID_MAIN, ID_DETAILS, ID_BACK, ID_QUIT, ID_ROWCLICK, ID_ROWDOUBLE, ID_ONLYINST,
        ID_UPGRADEALL, ID_PREFS, ID_PREFS_CLOSE, ID_SRC_SELECT, ID_SRC_CLICK, ID_SRC_DOUBLE, ID_SRC_ADD,
        ID_SRC_REMOVE, ID_SRC_TOGGLE, ID_SRC_REFRESH, ID_SYS_SET, ID_ADD_OK, ID_ADD_CANCEL, ID_TECH,
-       ID_PREV, ID_NEXT };
+       ID_PREV, ID_NEXT, ID_SIMILAR, ID_SIMILAR_GO, ID_SIMILAR_CLOSE };
 
 static Object *app, *win, *menus, *str_search, *lst_side, *lst_sidelist, *txt_view, *lst, *lst_list,
               *gauge, *grp_progress, *btn_cancel,
@@ -78,7 +79,9 @@ static Object *app, *win, *menus, *str_search, *lst_side, *lst_sidelist, *txt_vi
               *win_prefs, *reg_prefs, *lst_src, *lst_srclist, *btn_src_add, *btn_src_remove, *btn_src_toggle,
               *btn_src_refresh, *btn_prefs_close, *txt_sys, *cyc_sys, *btn_sys_set,
               /* Add a source */
-              *win_add, *str_add_name, *str_add_url, *str_add_id, *btn_add_ok, *btn_add_cancel;
+              *win_add, *str_add_name, *str_add_url, *str_add_id, *btn_add_ok, *btn_add_cancel,
+              /* Similar projects, from a project index (pm_similar.h) */
+              *win_similar, *str_similar, *txt_similar, *btn_similar, *btn_similar_go, *btn_similar_close;
 static int auto_yes;              /* --yes: confirm without asking; for tests */
 static int no_auto;               /* --no-auto: nothing is fetched at the start; for tests */
 static int no_view;               /* --no-text-view: the plain fallback; for tests */
@@ -91,6 +94,7 @@ static int confirming;            /* a plan is shown and the window waits for th
 static int common_waiting;        /* ...a plan the worker made, waiting in the worker */
 static int rexx_quit;             /* QUIT arrived with nothing running */
 static int start_updates;         /* --updates: open with the Updates view */
+static char start_similar[PM_SIMILAR_WORDS + 1]; /* --similar: ask the project index at the start */
 static char *common_preview_text; /* the plan shown, AllocVec'd by the worker */
 static char *upall_names;         /* Update all: the names, one per line */
 static int upall_count;           /* ...and how many */
@@ -969,6 +973,7 @@ static void busy(int on)
     SetAttrs(grp_progress, MUIA_ShowMe, on, TAG_DONE);
     if (on) show_actions(1); else show_detail();
     prefs_busy();
+    SetAttrs(btn_similar_go, MUIA_Disabled, on, TAG_DONE);
 }
 
 static const char *opname(job_kind k)
@@ -988,6 +993,7 @@ static const char *opname(job_kind k)
     case JOB_COMMON_SOURCE_REMOVE: return "source-remove";
     case JOB_PRESENT_FETCH: return "pictures";
     case JOB_PRESENT_GALLERY: return "screenshots";
+    case JOB_SIMILAR: return "similar";
     default: return "none";
     }
 }
@@ -1062,6 +1068,14 @@ static int start(job_kind kind, const job_args *ja)
         snprintf(cur.index_url, sizeof cur.index_url, "%s", catalogue_url);
         if (ja && ja->version) snprintf(cur.common_pool, sizeof cur.common_pool, "%s", ja->version);
         break;
+    case JOB_SIMILAR:
+        /* The engine's request to a project index: the words and the
+           index's URL template. No root is opened. */
+        if (!ja || !ja->endpoint || !ja->channel || strlen(ja->channel) >= sizeof cur.index_url) return -1;
+        cur.run = pm_similar_job;
+        snprintf(cur.common_package, sizeof cur.common_package, "%s", ja->endpoint);
+        snprintf(cur.index_url, sizeof cur.index_url, "%s", ja->channel);
+        break;
     default: break;
     }
     cur.kind = kind;
@@ -1074,6 +1088,7 @@ static int start(job_kind kind, const job_args *ja)
            kind == JOB_COMMON_UPGRADE_ALL ? "working out the plan of every update..." :
            kind == JOB_PRESENT_FETCH ? "fetching the catalogue's pictures and dates..." :
            kind == JOB_PRESENT_GALLERY ? "fetching the screenshots..." :
+           kind == JOB_SIMILAR ? "asking the project index..." :
            kind == JOB_VERIFY ? "checking the installed files..." :
            kind == JOB_RUN ? "starting..." :
            kind == JOB_COMMON_SOURCE_ADD ? "reading the new source..." :
@@ -1104,6 +1119,149 @@ static void gallery_fetch(const pm_app *a)
 }
 
 static void proceed(const char *how);
+
+/* ------------------------------------------------------ similar projects */
+
+/* Whether the window lists an answer: opening it again keeps that. */
+static int similar_listed;
+
+static void similar_note(const char *text)
+{
+    static char note[200];
+    snprintf(note, sizeof note, "%s", text);
+    SetAttrs(txt_similar, MUIA_Text_Contents, (IPTR)note, TAG_DONE);
+}
+
+/* The index is the user's or the distribution's choice, never built in:
+   the URL template of APKG_DISCOVER, as apkg discover reads it. 0 when
+   there is none that can be used; nothing is sent then. */
+static int similar_service(char *out, size_t n)
+{
+    const char *env = getenv("APKG_DISCOVER");
+    out[0] = 0;
+    if (!env || !env[0] || strlen(env) >= n) return 0;
+    snprintf(out, n, "%s", env);
+    return 1;
+}
+
+static void similar_unset(void)
+{
+    lk_begin(LK_SIMILAR);
+    lk_add(LK_SIMILAR, "\33bNo project index is set.\33n\n\n", NULL, 0);
+    lk_add_plain(LK_SIMILAR,
+        "Nothing was sent. PkgManager asks the index named by the APKG_DISCOVER variable: a web address "
+        "holding {searchTerms} where the words go, at most 511 characters long. To set it for good, in a Shell:\n\n"
+        "    SetEnv SAVE APKG_DISCOVER \"ADDRESS\"\n\n"
+        "apkg discover reads the same variable.");
+    lk_end(LK_SIMILAR);
+    similar_listed = 0;
+    similar_note("No project index is set.");
+}
+
+/* What the window says before a search. */
+static void similar_hint(void)
+{
+    char service[sizeof cur.index_url], host[80], note[200];
+    if (!similar_service(service, sizeof service)) { similar_unset(); return; }
+    lk_show1(LK_SIMILAR,
+        "Type a name or a few words of description, then Search. The project index answers with the projects "
+        "that resemble them, whatever system they are for.\n\n"
+        "What it lists is not part of the catalogue: PkgManager neither checks nor installs it. Each entry "
+        "leads to the project's own page.");
+    pm_similar_host(service, host, sizeof host);
+    snprintf(note, sizeof note, "Search sends the words to %s.", host[0] ? host : "the project index");
+    similar_note(note);
+}
+
+/* The answer, or why there is none. `packed` is the worker's text
+   (pm_similar.h), read here and freed by the caller. Every text of a row
+   came from the index and is shown as the engine reduced it: one line of
+   printable ASCII. The row's link is its address, which the engine kept
+   only as a web address. */
+static unsigned long similar_done(char *packed, int ok, const char *why)
+{
+    size_t count = 0, more = 0;
+    unsigned long shown = 0;
+    char *at = NULL, note[200];
+    pm_similar_row r;
+    lk_begin(LK_SIMILAR);
+    if (!ok || !pm_similar_open(packed, &count, &more, &at)) {
+        lk_add(LK_SIMILAR, "\33bThe project index gave no answer.\33n\n\n", NULL, 0);
+        lk_add_plain(LK_SIMILAR, ok ? "its answer could not be read" : why);
+        lk_end(LK_SIMILAR);
+        similar_listed = 0;
+        similar_note("Nothing listed.");
+        return 0;
+    }
+    while (pm_similar_next(&at, &r)) {
+        char facts[160] = "";
+        size_t k = 0;
+        if (shown++) lk_add_plain(LK_SIMILAR, "\n\n");
+        {
+            /* The engine left no control character in it; an address
+               written in a name leads to what it shows. */
+            char name[160];
+            snprintf(name, sizeof name, "\33b%.150s\33n", r.name[0] ? r.name : "(no name)");
+            lk_add(LK_SIMILAR, name, NULL, 0);
+        }
+        if (r.score >= 0) k = (size_t)snprintf(facts, sizeof facts, "   %d%% alike", r.score);
+        if (r.platforms[0] && k < sizeof facts) snprintf(facts + k, sizeof facts - k, "   %.120s", r.platforms);
+        lk_add_plain(LK_SIMILAR, facts);
+        if (r.description[0]) { lk_add_plain(LK_SIMILAR, "\n"); lk_add_plain(LK_SIMILAR, r.description); }
+        if (r.url[0]) { lk_add_plain(LK_SIMILAR, "\n"); lk_add_field(LK_SIMILAR, NULL, r.url); }
+    }
+    if (!shown) lk_add_plain(LK_SIMILAR, "The project index knows no project that resembles these words.");
+    lk_end(LK_SIMILAR);
+    similar_listed = 1;
+    if (more) snprintf(note, sizeof note, "%lu project%s listed; the index had %lu more.", shown, shown == 1 ? "" : "s", (unsigned long)more);
+    else snprintf(note, sizeof note, "%lu project%s listed.", shown, shown == 1 ? "" : "s");
+    similar_note(note);
+    return shown;
+}
+
+/* Search: the words of the field go to the index, through the worker. */
+static void similar_go(const char *origin)
+{
+    IPTR t = 0;
+    char service[sizeof cur.index_url], words[PM_SIMILAR_WORDS + 1], host[80], note[200];
+    const char *p;
+    size_t n;
+    job_args ja;
+    GetAttr(MUIA_String_Contents, str_similar, &t);
+    p = t ? (const char *)t : "";
+    while (*p == ' ') p++;
+    snprintf(words, sizeof words, "%s", p);
+    for (n = strlen(words); n && words[n - 1] == ' '; n--) words[n - 1] = 0;
+    if (!words[0]) { similar_note("Type a name or a few words first."); return; }
+    if (!similar_service(service, sizeof service)) { similar_unset(); return; }
+    if (busy_now()) { similar_note("PkgManager is busy: search again when the operation under way has ended."); return; }
+    memset(&ja, 0, sizeof ja);
+    ja.endpoint = words;
+    ja.channel = service;
+    begin_args(JOB_SIMILAR, &ja, origin);
+    if (!in_flight) { similar_note("The search could not be started."); return; }
+    pm_similar_host(service, host, sizeof host);
+    snprintf(note, sizeof note, "Asking %s...", host[0] ? host : "the project index");
+    similar_note(note);
+}
+
+/* The window, with the words given, or else those of the Search field, or
+   else the selected application's name; `go` searches at once. Opening the
+   window sends nothing. */
+static void similar_open(const char *words, int go)
+{
+    IPTR t = 0;
+    pm_app *a = selected();
+    if (!words) {
+        GetAttr(MUIA_String_Contents, str_search, &t);
+        words = t && *(const char *)t ? (const char *)t : a ? a->name : NULL;
+    }
+    if (words) SetAttrs(str_similar, MUIA_String_Contents, (IPTR)words, TAG_DONE);
+    if (!similar_listed && !in_flight) similar_hint();
+    SetAttrs(win_similar, MUIA_Window_Open, TRUE, MUIA_Window_Activate, TRUE, TAG_DONE);
+    SetAttrs(win_similar, MUIA_Window_ActiveObject, (IPTR)str_similar, TAG_DONE);
+    if (go) similar_go("start");
+}
 
 /* Update all: the names of the rows with an update. Their plans are made
  * by the worker, shown together once, and carried out name by name
@@ -1608,6 +1766,14 @@ static int on_message(pm_msg *m)
             else snprintf(line, sizeof line, "the %s could not be fetched (%s); the list works without them",
                           kind == JOB_PRESENT_FETCH ? "catalogue's pictures and dates" : "screenshots", why);
             todo[0] = 0;
+        } else if (kind == JOB_SIMILAR) {
+            /* The answer and the reason are the similar window's: the
+               main window says only that it is there. */
+            unsigned long listed = similar_done(m->common_record, ok, why);
+            if (ok) snprintf(line, sizeof line, "the project index listed %lu project%s", listed, listed == 1 ? "" : "s");
+            else snprintf(line, sizeof line, "the project index could not be asked: %s", why);
+            todo[0] = 0;
+            restart = PM_RESTART_NONE;
         } else if (kind == JOB_COMMON_SOURCES_REFRESH) {
             if (ok) snprintf(line, sizeof line, "%s refreshed", *name ? name : "Software Sources");
             else snprintf(line, sizeof line, "refresh: %s", why);
@@ -1675,6 +1841,8 @@ static int on_message(pm_msg *m)
         } else if (kind == JOB_PRESENT_GALLERY) {
             pm_app *a = selected();
             if (a && !strcmp(a->name, name)) show_media(a);
+        } else if (kind == JOB_SIMILAR) {
+            /* Nothing of the catalogue or the root has changed. */
         } else if (kind == JOB_COMMON_SOURCE_ADD || kind == JOB_COMMON_SOURCE_REMOVE || kind == JOB_COMMON_SOURCES_REFRESH) {
             sources_changed(name, "sources");
             /* A new source has no index yet: it is fetched at once. */
@@ -2078,6 +2246,7 @@ static int real_main(int argc, char **argv)
         else if (!strcmp(argv[i], "--no-auto")) no_auto = 1;
         else if (!strcmp(argv[i], "--updates") || !strcasecmp(argv[i], "UPDATES")) start_updates = 1;
         else if (!strcmp(argv[i], "--rexxlib") && i + 1 < argc) rexxlib = argv[++i];
+        else if (!strcmp(argv[i], "--similar") && i + 1 < argc) snprintf(start_similar, sizeof start_similar, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--catalogue") && i + 1 < argc) snprintf(catalogue_url, sizeof catalogue_url, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--test-nomem") && i + 1 < argc) {
             const char *w = argv[++i];
@@ -2130,6 +2299,8 @@ static int real_main(int argc, char **argv)
             { NM_TITLE, (STRPTR)"Catalogue",      NULL, 0, 0, NULL },
             { NM_ITEM,  (STRPTR)"Refresh",        (STRPTR)"U", 0, 0, (APTR)ID_UPDATE },
             { NM_ITEM,  (STRPTR)"Update all...",  NULL, 0, 0, (APTR)ID_UPGRADEALL },
+            { NM_ITEM,  NM_BARLABEL,              NULL, 0, 0, NULL },
+            { NM_ITEM,  (STRPTR)"Similar projects...", (STRPTR)"S", 0, 0, (APTR)ID_SIMILAR },
             { NM_TITLE, (STRPTR)"Package",        NULL, 0, 0, NULL },
             { NM_ITEM,  (STRPTR)"Details...",     (STRPTR)"D", 0, 0, (APTR)ID_DETAILS },
             { NM_ITEM,  NM_BARLABEL,              NULL, 0, 0, NULL },
@@ -2227,6 +2398,8 @@ static int real_main(int argc, char **argv)
                                         Child, (HGroup,
                                             Child, (btn_open    = SimpleButton("Open folder")),
                                             Child, (btn_details = SimpleButton("Details...")),
+                                            Child, (btn_similar = help_button("Similar...",
+                                                "Ask the project index for projects that resemble a name or a few words.")),
                                         End),
                                         Child, VSpace(0),
                                     End),
@@ -2409,6 +2582,29 @@ static int real_main(int argc, char **argv)
                 End),
             End),
         End),
+        SubWindow, (win_similar = WindowObject,
+            MUIA_Window_Title, (IPTR)"PkgManager: similar projects",
+            MUIA_Window_ID,    MAKE_ID('P','K','G','S'),
+            MUIA_Window_Width, 620, MUIA_Window_Height, 440,
+            WindowContents, (VGroup,
+                Child, (HGroup,
+                    Child, Label2("Words:"),
+                    Child, (str_similar = StringObject, MUIA_Frame, MUIV_Frame_String, MUIA_CycleChain, 1,
+                        MUIA_String_MaxLen, PM_SIMILAR_WORDS + 1,
+                        MUIA_ShortHelp, (IPTR)"A name, or a few words of description; Return searches.", End),
+                    Child, (btn_similar_go = SimpleButton("_Search")),
+                End),
+                Child, lk_view(LK_SIMILAR, 14, LK_V_SCROLL, 72),
+                Child, (HGroup,
+                    Child, (txt_similar = TextObject,
+                        MUIA_Text_Contents, (IPTR)"",
+                        MUIA_Text_SetMin, FALSE,
+                        MUIA_Text_Shorten, MUIV_Text_Shorten_ElideRight,
+                    End),
+                    Child, (btn_similar_close = SimpleButton("Close")),
+                End),
+            End),
+        End),
     End;
 
     if (!app) { rexx_close("CLOSING PkgManager could not open its window"); lk_finish(); lk_free(); pic_exit(); DeleteMsgPort(port); return RETURN_FAIL; }
@@ -2417,6 +2613,7 @@ static int real_main(int argc, char **argv)
     lk_owner(LK_DETAIL, win); lk_owner(LK_PKGABOUT, win);
     lk_owner(LK_STATUS, win); lk_owner(LK_CONFIRM, win_confirm);
     lk_owner(LK_PREFS, win_prefs);
+    lk_owner(LK_SIMILAR, win_similar);
     lk_begin(LK_ABOUT);
     lk_add(LK_ABOUT, "\33bPkgManager " PM_VERSION "\33n\n\n" AROSPKG_ABOUT_HEAD "\n", NULL, 0);
     lk_add_field(LK_ABOUT, "Project website", AROSPKG_HOMEPAGE);
@@ -2474,6 +2671,14 @@ static int real_main(int argc, char **argv)
     DoMethod(str_add_name, MUIM_Notify, MUIA_String_Acknowledge, MUIV_EveryTime, (IPTR)win_add, 3, MUIM_Set, MUIA_Window_ActiveObject, (IPTR)str_add_url);
     DoMethod(str_add_url, MUIM_Notify, MUIA_String_Acknowledge, MUIV_EveryTime, (IPTR)win_add, 3, MUIM_Set, MUIA_Window_ActiveObject, (IPTR)str_add_id);
     DoMethod(str_add_id, MUIM_Notify, MUIA_String_Acknowledge, MUIV_EveryTime, (IPTR)app, 2, MUIM_Application_ReturnID, ID_ADD_OK);
+    /* Similar projects: Return in the field searches, as the button does. */
+    NOTIFY_PRESS(btn_similar, ID_SIMILAR);
+    NOTIFY_PRESS(btn_similar_go, ID_SIMILAR_GO);
+    NOTIFY_PRESS(btn_similar_close, ID_SIMILAR_CLOSE);
+    DoMethod(str_similar, MUIM_Notify, MUIA_String_Acknowledge, MUIV_EveryTime, (IPTR)app, 2, MUIM_Application_ReturnID, ID_SIMILAR_GO);
+    DoMethod(win_similar, MUIM_Notify, MUIA_Window_CloseRequest, TRUE, (IPTR)app, 2, MUIM_Application_ReturnID, ID_SIMILAR_CLOSE);
+    SetAttrs(btn_similar_go, MUIA_HorizWeight, 0, TAG_DONE);
+    SetAttrs(btn_similar_close, MUIA_HorizWeight, 0, TAG_DONE);
 #undef NOTIFY_PRESS
 
     SetAttrs(btn_cancel, MUIA_Disabled, TRUE, MUIA_HorizWeight, 0, TAG_DONE);
@@ -2495,6 +2700,9 @@ static int real_main(int argc, char **argv)
             begin(JOB_PRESENT_FETCH, NULL, "start");
         }
     }
+
+    /* --similar WORDS: the similar-projects window, asking at once. */
+    if (start_similar[0]) similar_open(start_similar, 1);
 
     while (!quit) {
         ret = DoMethod(app, MUIM_Application_NewInput, (IPTR)&sigs);
@@ -2533,6 +2741,9 @@ static int real_main(int argc, char **argv)
         case ID_SYS_SET: sys_set(); break;
         case ID_ADD_OK: add_ok(); break;
         case ID_ADD_CANCEL: SetAttrs(win_add, MUIA_Window_Open, FALSE, TAG_DONE); break;
+        case ID_SIMILAR: similar_open(NULL, 0); break;
+        case ID_SIMILAR_GO: similar_go("window"); break;
+        case ID_SIMILAR_CLOSE: SetAttrs(win_similar, MUIA_Window_Open, FALSE, TAG_DONE); break;
         case ID_SEARCH: search_acknowledged(); break;
         case ID_FILTER: {
             IPTR a = (IPTR)MUIV_List_Active_Off;

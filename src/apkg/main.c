@@ -280,7 +280,7 @@ static int apkg_main(int argc, char **argv) {
             "channel-validate JSONFILE\nattestation-check ROOT FOLDER\nsource-outdated ROOT PROFILE [FIELD]\noutdated ROOT ENDPOINT CHANNEL-ID [FIELD]\n"
             "keygen|key-public KEYFILE | sign-object KEYFILE "
             "descriptor|channel|attestation "
-            "JSONFILE\nfetch URL [OUTPUT|-] [--sha256 HEX] [--max-bytes N]\npush-sign KEYFILE REQUESTFILE | push-verify PUBLIC-KEY SIGNATURE REQUESTFILE\nverify-object descriptor|channel|attestation JSONFILE SIGNATURE\n"
+            "JSONFILE\ndiscover WORDS... [--service URL-WITH-{searchTerms}] [--json]\nfetch URL [OUTPUT|-] [--sha256 HEX] [--max-bytes N]\npush-sign KEYFILE REQUESTFILE | push-verify PUBLIC-KEY SIGNATURE REQUESTFILE\nverify-object descriptor|channel|attestation JSONFILE SIGNATURE\n"
             "archive-check ROOT ARCHIVE\nchannel-fetch ROOT ENDPOINT "
             "CHANNEL-ID INDEX [MIN-SEQUENCE]\nchannel-install ROOT ENDPOINT "
             "CHANNEL-ID SNAPSHOT-SHA256 DESCRIPTOR-SHA256 [--recommends] "
@@ -658,6 +658,52 @@ static int apkg_main(int argc, char **argv) {
         apkg_channel_free(channel);
         apkg_error_free(e);
         apkg_close(c);
+        return (int)code;
+    }
+    if (!strcmp(argv[1], "discover")) {
+        const char *service = NULL;
+        char words[512] = "", *text = NULL;
+        apkg_discovery *found = NULL;
+        apkg_error *e = NULL;
+        int json = 0, bad = 0;
+        for (int i = 2; i < argc && !bad; i++) {
+            if (!strcmp(argv[i], "--service") && i + 1 < argc && !service)
+                service = argv[++i];
+            else if (!strcmp(argv[i], "--json") && !json)
+                json = 1;
+            else if (!strncmp(argv[i], "--", 2) ||
+                     strlen(words) + strlen(argv[i]) + 2 > sizeof words)
+                bad = 1;
+            else {
+                if (*words)
+                    strcat(words, " ");
+                strcat(words, argv[i]);
+            }
+        }
+        if (bad || !*words) {
+            fprintf(stderr, "Usage: apkg discover WORDS... [--service "
+                            "URL-WITH-{searchTerms}] [--json]\n");
+            return APKG_INVALID;
+        }
+        /* Not built in: --service, or the variable a distribution sets. */
+        if (!service)
+            service = getenv("APKG_DISCOVER");
+        code = apkg_client_discover(service, words, &found, &e);
+        if (!code)
+            code = apkg_discovery_format(found, json, &text, &e);
+        if (code) {
+            const apkg_error_view *v = e ? apkg_error_get(e) : NULL;
+            fprintf(stderr, "apkg discover: %.*s%s%.*s (status %d)\n",
+                    v ? (int)v->message.size : 0,
+                    v && v->message.data ? v->message.data : "",
+                    v && v->subject.size ? ": " : "",
+                    v ? (int)v->subject.size : 0,
+                    v && v->subject.data ? v->subject.data : "", (int)code);
+            apkg_error_free(e);
+        } else
+            fputs(text, stdout);
+        apkg_client_text_free(text);
+        apkg_discovery_free(found);
         return (int)code;
     }
     if (!strcmp(argv[1], "fetch")) {
