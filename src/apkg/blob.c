@@ -11,7 +11,32 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
-#define AK_CHUNK 65536u
+#define AK_CHUNK 262144u
+#define AK_WHOLE_MIN 1048576u /* smaller files are read again */
+int ak_whole(const apkg_ctx *c, const char *path, const char *sha) {
+    struct pkg_fs_id now;
+    if (pkg_fs_path_is_link(path) != 0 || pkg_fs_identity(path, &now) ||
+        !now.exists)
+        return 0;
+    for (size_t i = 0; i < sizeof c->whole / sizeof c->whole[0]; i++) {
+        const struct ak_whole *w = &c->whole[i];
+        if (w->id.exists && !strcmp(w->sha, sha) && w->id.dev == now.dev &&
+            w->id.ino == now.ino && w->id.size == now.size &&
+            w->id.mtime_s == now.mtime_s && w->id.mtime_ns == now.mtime_ns)
+            return 1;
+    }
+    return 0;
+}
+void ak_whole_note(apkg_ctx *c, const char *path, const char *sha) {
+    struct ak_whole *w = &c->whole[c->whole_next];
+    struct pkg_fs_id now;
+    if (strlen(sha) != 64 || pkg_fs_identity(path, &now) || !now.exists ||
+        now.size < AK_WHOLE_MIN || ak_whole(c, path, sha))
+        return;
+    w->id = now;
+    strcpy(w->sha, sha);
+    c->whole_next = (c->whole_next + 1) % (sizeof c->whole / sizeof c->whole[0]);
+}
 static apkg_status io_status(void) {
     return errno == ENOMEM ? APKG_NOMEM : APKG_IO;
 }
@@ -89,7 +114,7 @@ static apkg_status ak_stream_hash_with(unsigned char *buffer, const char *path, 
     *size = total;
     return APKG_OK;
 }
-/* The 64 KiB I/O buffer is heap memory: an AROS task stack has no guard
+/* The I/O buffer is heap memory: an AROS task stack has no guard
  * page, and these calls nest under deep tree walks. */
 apkg_status ak_stream_hash(const char *path, uint64_t *size, char hex[65],
                            unsigned char head[64], size_t *head_size) {
@@ -153,11 +178,31 @@ apkg_status ak_blob_check(apkg_ctx *c, const char *sha, uint64_t size,
     apkg_status code = ak_blob_path(c, sha, path);
     if (code)
         return code;
-    code = ak_stream_hash(path, &n, actual, head, &hn);
-    if (code)
-        return code;
-    if (n != size || strcmp(actual, sha))
-        return APKG_INTEGRITY;
+    if (size >= AK_WHOLE_MIN && ak_whole(c, path, sha)) {
+        int fd = regular_open(path);
+        ssize_t got;
+        struct stat st;
+        if (fd < 0)
+            return io_status();
+        do
+            got = read(fd, head, sizeof head);
+        while (got < 0 && errno == EINTR);
+        if (got < 0 || fstat(fd, &st)) {
+            close(fd);
+            return APKG_IO;
+        }
+        close(fd);
+        if ((uint64_t)st.st_size != size)
+            return APKG_INTEGRITY;
+        hn = (size_t)got;
+    } else {
+        code = ak_stream_hash(path, &n, actual, head, &hn);
+        if (code)
+            return code;
+        if (n != size || strcmp(actual, sha))
+            return APKG_INTEGRITY;
+        ak_whole_note(c, path, sha);
+    }
     const char *cpu = pkg_application_binary_arch(head, hn);
     return target && *cpu && !pkg_target_cpu_matches(target, cpu) ? APKG_TARGET
                                                                   : APKG_OK;
@@ -201,13 +246,19 @@ static apkg_status ak_blob_ingest_with(unsigned char *buffer, apkg_ctx *c, const
     uint64_t left = size;
     struct pkg_sha256 hash;
     apkg_status code;
-    int retain = 0;
+    int retain = 0, held;
     unsigned char validate[32];
     if (!c || !sha || ak_hex(sha, validate, 32))
         return APKG_INVALID;
-    code = temp_open(c, dir, temp, &output);
-    if (code)
-        return code;
+    /* An object the store already holds whole is not written a second time.
+     * The stream is still read and hashed: a wrong one is refused. */
+    held = c->mode == APKG_WRITE && size >= AK_WHOLE_MIN &&
+           ak_blob_check(c, sha, size, NULL) == APKG_OK;
+    if (!held) {
+        code = temp_open(c, dir, temp, &output);
+        if (code)
+            return code;
+    }
     if (ak_fault(1001)) {
         code = APKG_IO;
         goto done;
@@ -223,7 +274,7 @@ static apkg_status ak_blob_ingest_with(unsigned char *buffer, apkg_ctx *c, const
             goto done;
         }
         pkg_sha256_update(&hash, buffer, (size_t)n);
-        if (write_all(output, buffer, (size_t)n)) {
+        if (!held && write_all(output, buffer, (size_t)n)) {
             code = APKG_IO;
             goto done;
         }
@@ -238,6 +289,8 @@ static apkg_status ak_blob_ingest_with(unsigned char *buffer, apkg_ctx *c, const
         code = APKG_INTEGRITY;
         goto done;
     }
+    if (held)
+        return ak_blob_check(c, sha, size, NULL);
     if (fsync(output)) {
         code = APKG_IO;
         goto done;
@@ -269,15 +322,16 @@ static apkg_status ak_blob_ingest_with(unsigned char *buffer, apkg_ctx *c, const
         goto done;
     }
     retain = 1;
+    ak_whole_note(c, final, sha);
     code = ak_fault(1003) || ak_sync_dir(dir) ? APKG_IO : APKG_OK;
 done:
     if (output >= 0)
         close(output);
-    if (!retain)
+    if (!retain && !held)
         unlink(temp);
     return code;
 }
-/* The 64 KiB I/O buffer is heap memory: an AROS task stack has no guard
+/* The I/O buffer is heap memory: an AROS task stack has no guard
  * page, and these calls nest under deep tree walks. */
 apkg_status ak_blob_ingest(apkg_ctx *c, const char *sha, uint64_t size,
                            int input, ak_import_progress *progress) {
@@ -348,7 +402,7 @@ done:
     unlink(temp);
     return code;
 }
-/* The 64 KiB I/O buffer is heap memory: an AROS task stack has no guard
+/* The I/O buffer is heap memory: an AROS task stack has no guard
  * page, and these calls nest under deep tree walks. */
 apkg_status ak_blob_inline(apkg_ctx *c, const ak_json *j, int entry) {
     unsigned char *buffer = malloc(AK_CHUNK);
@@ -424,7 +478,7 @@ static apkg_status ak_blob_copy_with(unsigned char *buffer, apkg_ctx *c, const c
         unlink(destination);
     return code;
 }
-/* The 64 KiB I/O buffer is heap memory: an AROS task stack has no guard
+/* The I/O buffer is heap memory: an AROS task stack has no guard
  * page, and these calls nest under deep tree walks. */
 apkg_status ak_blob_copy(apkg_ctx *c, const char *sha, uint64_t size,
                          const char *fallback, const char *destination) {

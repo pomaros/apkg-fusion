@@ -3,6 +3,7 @@
 #ifndef APKG_INTERNAL_H
 #define APKG_INTERNAL_H
 #include "apkg.h"
+#include "pkg_fs.h"
 #include "pkg_sha256.h"
 #include <stddef.h>
 #include <stdlib.h>
@@ -108,6 +109,13 @@ apkg_status ak_stream_hash(const char *, uint64_t *, char[65],
                            unsigned char[64], size_t *);
 apkg_status ak_blob_path(apkg_ctx *, const char *, char *);
 apkg_status ak_blob_check(apkg_ctx *, const char *, uint64_t, const char *);
+/* Whether this context has already read the whole of `path`, or written it,
+ * and found the digest `sha`, and the file is still the same one: device,
+ * inode, size and modification time. One request goes over the same objects
+ * several times; only the first reading tells anything. Nothing is placed in
+ * a root on this alone: ak_blob_copy hashes the very bytes it writes. */
+int ak_whole(const apkg_ctx *, const char *path, const char *sha);
+void ak_whole_note(apkg_ctx *, const char *path, const char *sha);
 apkg_status ak_blob_copy(apkg_ctx *, const char *, uint64_t, const char *,
                          const char *);
 apkg_status ak_blob_inline(apkg_ctx *, const ak_json *, int);
@@ -295,6 +303,13 @@ struct apkg_ctx {
     /* Planning input: later plans may replace unowned files that stand in
      * the way of a system package. Recorded in every such plan. */
     int takeover;
+    /* Large files this context has read whole and found to carry a digest;
+     * see ak_whole. A ring: the oldest entry goes first. */
+    struct ak_whole {
+        char sha[65];
+        struct pkg_fs_id id;
+    } whole[32];
+    unsigned whole_next;
 };
 struct apkg_snapshot {
     apkg_root_view view;
