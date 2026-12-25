@@ -3,6 +3,7 @@
 #ifndef APKG_INTERNAL_H
 #define APKG_INTERNAL_H
 #include "apkg.h"
+#include "pkg_fs.h"
 #include "pkg_sha256.h"
 #include <stddef.h>
 #include <stdlib.h>
@@ -126,6 +127,13 @@ apkg_status ak_stream_hash(const char *, uint64_t *, char[65],
                            unsigned char[64], size_t *);
 apkg_status ak_blob_path(apkg_ctx *, const char *, char *);
 apkg_status ak_blob_check(apkg_ctx *, const char *, uint64_t, const char *);
+/* Whether this context has already read the whole of `path`, or written it,
+ * and found the digest `sha`, and the file is still the same one: device,
+ * inode, size and modification time. One request goes over the same objects
+ * several times; only the first reading tells anything. Nothing is placed in
+ * a root on this alone: ak_blob_copy hashes the very bytes it writes. */
+int ak_whole(const apkg_ctx *, const char *path, const char *sha);
+void ak_whole_note(apkg_ctx *, const char *path, const char *sha);
 apkg_status ak_blob_copy(apkg_ctx *, const char *, uint64_t, const char *,
                          const char *);
 apkg_status ak_blob_inline(apkg_ctx *, const ak_json *, int);
@@ -176,6 +184,8 @@ int ak_in_use(const char *tree, char *held, size_t size);
 int ak_in_use_object(const char *path);
 /* 1 when root is the SYS: of the running system. */
 int ak_running_system(const char *root);
+/* The same without the exception for the drawer this program runs from. */
+int ak_held(const char *tree, char *held, size_t size);
 char *ak_copy(const void *, size_t);
 int ak_path(char *, const char *, const char *);
 int ak_read(const char *, unsigned char **, size_t *, size_t);
@@ -294,6 +304,8 @@ int ak_store_path(const apkg_ctx *, const char *kind, char out[AK_PATH]);
 apkg_status ak_store_claim(apkg_ctx *);
 apkg_status ak_store_check(const char *store, const char *root);
 apkg_status ak_store_prune(apkg_ctx *, uint64_t *, uint64_t *);
+apkg_status ak_history_prune(apkg_ctx *, const apkg_snapshot *, uint64_t *);
+apkg_status ak_history_trim(apkg_ctx *);
 int ak_system_path_reserved(const char *);
 int ak_policy_system(const ak_json *, const char *, const char *);
 int ak_policy_permission(const ak_json *, const char *);
@@ -404,6 +416,13 @@ struct apkg_ctx {
     /* Planning input: later plans may replace unowned files that stand in
      * the way of a system package. Recorded in every such plan. */
     int takeover;
+    /* Large files this context has read whole and found to carry a digest;
+     * see ak_whole. A ring: the oldest entry goes first. */
+    struct ak_whole {
+        char sha[65];
+        struct pkg_fs_id id;
+    } whole[32];
+    unsigned whole_next;
 };
 struct apkg_snapshot {
     apkg_root_view view;

@@ -38,6 +38,7 @@ static apkg_status cache_dir(apkg_ctx *ctx, char out[AK_PATH]) {
 #endif
     return APKG_OK;
 }
+#define FILE_CHUNK 262144u
 /* Verify what was read/copied in fixed chunks. A cached object is never
  * trusted by its filename and a failed read does not replace it. */
 static apkg_status file_bytes_with(unsigned char *buffer, const char *path,
@@ -76,7 +77,7 @@ static apkg_status file_bytes_with(unsigned char *buffer, const char *path,
             code = APKG_CANCELLED;
             goto done;
         }
-        ssize_t count = read(fd, buffer, (size_t)65536);
+        ssize_t count = read(fd, buffer, (size_t)FILE_CHUNK);
         if (count < 0 && errno == EINTR)
             continue;
         if (count < 0) {
@@ -130,7 +131,7 @@ static apkg_status file_bytes(const char *path, int output, uint64_t expected,
                               const unsigned char wanted[32],
                               ak_import_progress *progress,
                               const apkg_observer *observer) {
-    unsigned char *buffer = malloc(65536);
+    unsigned char *buffer = malloc(FILE_CHUNK);
     apkg_status code;
     if (!buffer)
         return APKG_NOMEM;
@@ -138,6 +139,22 @@ static apkg_status file_bytes(const char *path, int output, uint64_t expected,
                            observer);
     free(buffer);
     return code;
+}
+/* The import counts the archive it admits under an operation of its own. The
+ * caller watches one operation, so each count goes on as a step of the fetch
+ * it belongs to: storing thousands of objects takes longer than reading them,
+ * and says how far it is. */
+static apkg_event_action relay(void *user, const apkg_event *event) {
+    ak_import_progress *fetch = user;
+    apkg_event step = *event;
+    if (!fetch->observer->event)
+        return APKG_CONTINUE;
+    step.operation_id = fetch->operation_id;
+    step.sequence = ++fetch->sequence;
+    step.phase = fetch->phase;
+    step.subject.data = fetch->subject;
+    step.subject.size = strlen(fetch->subject);
+    return fetch->observer->event(fetch->observer->user, &step);
 }
 apkg_status apkg_channel_fetch(apkg_ctx *ctx, const apkg_channel *channel,
                                uint64_t index, const apkg_observer *observer,
@@ -208,6 +225,7 @@ apkg_status apkg_channel_fetch(apkg_ctx *ctx, const apkg_channel *channel,
                           row->archive_digest.bytes, &progress, observer);
         if (code)
             goto done;
+        ak_whole_note(ctx, archive, sha);
     } else {
         unsigned char random[16];
         char id[33];
@@ -271,15 +289,18 @@ apkg_status apkg_channel_fetch(apkg_ctx *ctx, const apkg_channel *channel,
                           row->archive_digest.bytes, NULL, observer);
         if (code)
             goto done;
+        ak_whole_note(ctx, temp, sha);
     }
-    progress.has_phase = 1;
     progress.phase = APKG_PHASE_CHECK;
+    progress.completed = 0;
     code = ak_import_tick(&progress, 0);
     if (code)
         goto done;
     const char *input = exists ? archive : temp;
     apkg_text path = {input, strlen(input)};
-    code = apkg_package_import(ctx, path, &silent, &actual, error);
+    apkg_observer admitted = {relay, &progress, silent.cancel};
+    code = apkg_package_import(ctx, path, observer ? &admitted : &silent,
+                               &actual, error);
     if (code)
         goto done;
     if (memcmp(actual->digest.bytes, row->descriptor_digest.bytes, 32) ||
@@ -288,8 +309,11 @@ apkg_status apkg_channel_fetch(apkg_ctx *ctx, const apkg_channel *channel,
         code = APKG_INTEGRITY;
         goto done;
     }
-    code = file_bytes(input, -1, row->archive_bytes, row->archive_digest.bytes,
-                      NULL, observer);
+    /* The archive that was read is the archive that was verified. */
+    code = ak_whole(ctx, input, sha)
+               ? APKG_OK
+               : file_bytes(input, -1, row->archive_bytes,
+                            row->archive_digest.bytes, NULL, observer);
     if (code)
         goto done;
     code = ak_channel_select(ctx, channel, index, &silent, &rechecked, error);

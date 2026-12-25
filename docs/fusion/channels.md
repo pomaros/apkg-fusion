@@ -353,7 +353,8 @@ CHANNEL/.publish.lock
 
 Archive transfer uses 64 KiB chunks, with length and SHA-256 checks during copy.
 Channel metadata is bounded to 16 MiB, the engine's object limit; a signature
-envelope to 16 KiB. Objects and metadata files are flushed and
+envelope to 16 KiB. A publication that would exceed it is refused;
+[retire old builds](#retiring-old-builds) to make room. Objects and metadata files are flushed and
 published exclusively; existing immutable files must match instead of being
 replaced. Parent directories are flushed, including on retry. A partial,
 unreferenced snapshot may have missing files after process death; retry fills
@@ -385,6 +386,65 @@ native DOS or power-loss durability.
 Process death may leave owned private validation directories or unpublished
 `.incoming-*`/`.current-*` files. Retry ignores unrelated preparations; it never
 guesses that another writer has died or performs automatic garbage collection.
+
+## Retiring old builds
+
+A snapshot embeds the full descriptor of every build it lists and is bounded
+to 16 MiB, so a channel that only grows is eventually refused: a system
+package lists its whole inventory, about 1 MB per build. The producer retires
+builds explicitly:
+
+```sh
+tools/apkg-channel ARCHIVE --directory CHANNEL --id CHANNEL-ID --sign KEY --keep N
+tools/apkg-channel --directory CHANNEL --id CHANNEL-ID --sign KEY --keep N
+```
+
+With `--keep N` the next snapshot lists only the N newest builds of each
+authority/name/target; the first form publishes `ARCHIVE` in the same
+snapshot, the second only retires. Builds are ordered as clients order them:
+by version (numbers compared as numbers, a `-test`, `-preview` or `-rc`
+pre-release before its release, then a `-rN` rebuild), then by revision. A
+group whose builds have no defined order, such as `2.0-test1` beside
+`2.0-rc1`, is not retired: the command refuses and nothing changes. A build
+that would itself be retired at once is refused rather than published.
+
+Retirement is a publication like any other, under the writer lock: the new
+snapshot is signed with the channel key, verified, retained, and `current`
+moves to it with the sequence advanced by one. Afterwards the archives that
+the new snapshot no longer references are removed from `archives/`, including
+those left by a retirement that stopped between its commit and its removals;
+only names of the form `SHA-256.pkg` are considered. A publication without
+`--keep` never removes an archive. When nothing is to be retired and the
+archive is already published unchanged, the result is `changed: false` and
+the sequence stays, as for any idempotent retry. With `--keep` the JSON
+result adds `retired` (name, target, version and revision of each retired
+build) and `archives_removed`. Older snapshot directories stay, immutable;
+the archives they name may be gone.
+
+What clients rely on is unaffected:
+
+- Selection, `channel-update`, the [mirror](#verified-mirror) and
+  [system staging](system-staging.md) take the newest trusted build of a
+  package for the root's target, which every group keeps as long as its
+  newest builds are signed by keys the clients trust. `update=current` and
+  `system=current` compare that build with the installed one.
+- Replay floors only require the sequence not to go back; retirement advances
+  it.
+- [Publication days](publication-news.md) of a new build come from the
+  related builds of the previous head. Each kept build already carries the
+  earliest day of the builds before it, so the first days survive the
+  retirement of the build they were first recorded on.
+- Publication news compares the newest build of each group between two
+  snapshots, so retiring older builds reports nothing.
+- Rollback and repair of an installed build use the root's own store and
+  history, not the channel. Repair of a build whose objects the store lost,
+  and the recovery of a transaction left pending with missing objects, fetch
+  that build's archive from the endpoint they are given: they need the build
+  still listed there. A staged system update carries its build in its own
+  mirror and does not depend on the publisher. Keep at least the builds that
+  installations may still be applying (`--keep 2` or more).
+- A reader that fetched the previous snapshot just before the retirement may
+  find a retired archive gone; it reads the channel again.
 
 ## One TOML publishing command
 

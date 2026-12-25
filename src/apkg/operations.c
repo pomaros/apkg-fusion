@@ -8,6 +8,11 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+/* A root's leaf name, ".apkg-history." or ".apkg-pruned.", and 32 digits. */
+#define AK_HISTORY_NAME 320
 static int files(const ak_json *j) {
     int b = ak_member(j, 0, "body");
     return ak_member(j, b < 0 ? 0 : b, "files");
@@ -1079,6 +1084,211 @@ done:
     ak_json_free(&current);
     return code;
 }
+/* 1 when a later package change has committed since this journal's result:
+ * the package generation only grows, so rollback refuses the journal for
+ * good. A result of the current generation can match the state again, after
+ * a policy change is undone for instance, and one that cannot be read is not
+ * judged: 0. -1 without memory. */
+static int history_dead(const apkg_snapshot *s, const char *after,
+                        size_t size) {
+    ak_json j = {0};
+    uint64_t generation, package_generation;
+    int dead = 0, b, pg, parsed = ak_json_parse(after, size, &j);
+    if (parsed)
+        return parsed == -2 ? -1 : 0;
+    b = ak_member(&j, 0, "body");
+    if (ak_object(&j, "root") &&
+        !ak_u64(&j, ak_member(&j, b, "generation"), &generation) &&
+        generation) {
+        package_generation = generation;
+        pg = ak_member(&j, b, "package_generation");
+        if (pg < 0 || (!ak_u64(&j, pg, &package_generation) &&
+                       package_generation &&
+                       package_generation <= generation))
+            dead = package_generation < s->package_generation;
+    }
+    ak_json_free(&j);
+    return dead;
+}
+/* Removes a tree that no name reaches any more. The names of a drawer are
+ * read before anything in it is removed: a DOS directory scan does not
+ * survive deletions made under it. A file that forbids Delete is still the
+ * engine's to remove. */
+static int history_remove(const char *path, unsigned depth) {
+    struct stat st;
+    struct dirent *entry;
+    char *names = NULL, *child;
+    size_t used = 0, room = 0, at;
+    int bad = 0;
+    DIR *d;
+    if (lstat(path, &st))
+        return errno == ENOENT ? 0 : -1;
+    pkg_fs_unprotect(path);
+    if (!S_ISDIR(st.st_mode))
+        return unlink(path);
+    if (depth > 128)
+        return -1;
+    if ((st.st_mode & 0700) != 0700)
+        (void)chmod(path, (st.st_mode & 0777) | 0700);
+    d = opendir(path);
+    if (!d)
+        return -1;
+    errno = 0;
+    while ((entry = readdir(d))) {
+        size_t n = strlen(entry->d_name) + 1;
+        if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) {
+            if (used + n > room) {
+                size_t grown = room ? room * 2 : 4096;
+                char *next;
+                while (grown < used + n)
+                    grown *= 2;
+                next = realloc(names, grown);
+                if (!next) {
+                    bad = 1;
+                    break;
+                }
+                names = next;
+                room = grown;
+            }
+            memcpy(names + used, entry->d_name, n);
+            used += n;
+        }
+        errno = 0;
+    }
+    if (errno)
+        bad = 1;
+    closedir(d);
+    /* Everything that can go goes, whatever else refuses. */
+    for (at = 0; at < used; at += strlen(names + at) + 1) {
+        size_t n = strlen(path) + strlen(names + at) + 2;
+        child = malloc(n);
+        if (!child) {
+            bad = 1;
+            break;
+        }
+        snprintf(child, n, "%s/%s", path, names + at);
+        if (history_remove(child, depth + 1))
+            bad = 1;
+        free(child);
+    }
+    free(names);
+    return bad ? -1 : rmdir(path);
+}
+/* Caller holds the mutation lock and a READY snapshot. A journal that
+ * rollback can never use again goes. One is first renamed out of the history
+ * names, so that a removal cut short leaves no half journal where rollback
+ * looks, and what such a removal left is finished here. A journal that cannot
+ * be read stays, and so does one whose old tree something still holds: on
+ * AROS a program started from a package keeps its drawer through the upgrade
+ * that moved it here. One journal that refuses does not keep the others; the
+ * first failure is the answer. */
+apkg_status ak_history_prune(apkg_ctx *c, const apkg_snapshot *s,
+                             uint64_t *journals) {
+    char parent[AK_PATH], history[AK_PATH], pruned[AK_PATH], path[AK_PATH],
+        file[AK_PATH], (*names)[AK_HISTORY_NAME] = NULL;
+    size_t count = 0, capacity = 0, seen = 0, hn, pn;
+    size_t max = ak_object_limit(c);
+    struct dirent *entry;
+    apkg_status code = APKG_OK;
+    DIR *d;
+    const char *leaf = strrchr(c->root, '/');
+    if (!leaf)
+        leaf = strrchr(c->root, ':');
+    leaf = leaf ? leaf + 1 : c->root;
+    if (ak_parent(c->root, parent))
+        return APKG_UNSUPPORTED;
+    if (snprintf(history, sizeof history, "%s.apkg-history.", leaf) >=
+            AK_HISTORY_NAME - 32 ||
+        snprintf(pruned, sizeof pruned, "%s.apkg-pruned.", leaf) >=
+            AK_HISTORY_NAME - 32)
+        return APKG_LIMIT;
+    hn = strlen(history);
+    pn = strlen(pruned);
+    d = opendir(parent);
+    if (!d)
+        return APKG_IO;
+    errno = 0;
+    /* A directory too large to read through is pruned as far as it was read. */
+    while (!code && ++seen <= 100000 && count < 4096 && (entry = readdir(d))) {
+        unsigned char id[16];
+        size_t n = strlen(entry->d_name);
+        if ((n == hn + 32 && !strncmp(entry->d_name, history, hn) &&
+             !ak_hex(entry->d_name + hn, id, 16)) ||
+            (n == pn + 32 && !strncmp(entry->d_name, pruned, pn) &&
+             !ak_hex(entry->d_name + pn, id, 16))) {
+            if (count == capacity) {
+                size_t grown = capacity ? capacity * 2 : 64;
+                char (*next)[AK_HISTORY_NAME] = calloc(grown, AK_HISTORY_NAME);
+                if (!next) {
+                    code = APKG_NOMEM;
+                    break;
+                }
+                if (count)
+                    memcpy(next, names, count * AK_HISTORY_NAME);
+                free(names);
+                names = next;
+                capacity = grown;
+            }
+            strcpy(names[count++], entry->d_name);
+        }
+        errno = 0;
+    }
+    if (!code && errno)
+        code = APKG_IO;
+    closedir(d);
+    for (size_t i = 0; i < count && code != APKG_NOMEM; i++) {
+        struct stat st;
+        if (ak_path(path, parent, names[i])) {
+            if (!code)
+                code = APKG_LIMIT;
+            continue;
+        }
+        if (lstat(path, &st) || !S_ISDIR(st.st_mode) ||
+            pkg_fs_path_is_link(path) != 0)
+            continue;
+        if (!strncmp(names[i], history, hn)) {
+            unsigned char *after = NULL;
+            size_t size = 0;
+            char aside[AK_PATH], name[AK_HISTORY_NAME], held[AK_PATH];
+            int dead;
+            errno = 0;
+            if (ak_path(file, path, "new-state") ||
+                ak_read(file, &after, &size, max)) {
+                if (errno == ENOMEM)
+                    code = APKG_NOMEM;
+                continue;
+            }
+            dead = history_dead(s, (const char *)after, size);
+            free(after);
+            if (dead < 0)
+                code = APKG_NOMEM;
+            if (dead <= 0 || ak_held(path, held, sizeof held) != 0)
+                continue;
+            snprintf(name, sizeof name, "%s%s", pruned, names[i] + hn);
+            if (ak_path(aside, parent, name)) {
+                if (!code)
+                    code = APKG_LIMIT;
+                continue;
+            }
+            if (ak_exists(aside) != 0 || rename(path, aside) ||
+                ak_sync_dir(parent)) {
+                if (!code)
+                    code = APKG_IO;
+                continue;
+            }
+            strcpy(path, aside);
+        }
+        if (history_remove(path, 0)) {
+            if (!code)
+                code = APKG_IO;
+        } else if (journals)
+            ++*journals;
+    }
+    free(names);
+    if (count && ak_sync_dir(parent) && !code)
+        code = APKG_IO;
+    return code;
+}
 apkg_status apkg_plan_rollback(apkg_ctx *c, const apkg_snapshot *s,
                                apkg_text history, apkg_plan **out,
                                apkg_error **e) {
@@ -1106,6 +1316,25 @@ apkg_status apkg_plan_rollback(apkg_ctx *c, const apkg_snapshot *s,
     path[history.size] = 0;
     {
         char canonical[AK_PATH];
+        /* A journal that a later package change ended is removed: the name
+         * of one of this root's journals says what it was. */
+        if (ak_exists(path) == 0) {
+            char folder[AK_PATH], name[AK_PATH];
+            const char *last = strrchr(path, '/');
+            unsigned char decoded[16];
+            size_t n;
+            if (!last)
+                last = strrchr(path, ':');
+            if (last && !ak_parent(path, folder) &&
+                !pkg_fs_canonical_dir(folder, canonical, sizeof canonical) &&
+                !ak_path(name, canonical, last + 1) &&
+                snprintf(prefix, sizeof prefix, "%s.apkg-history.", c->root) <
+                    (int)sizeof prefix &&
+                (n = strlen(prefix)) && !strncmp(name, prefix, n) &&
+                strlen(name) == n + 32 && !ak_hex(name + n, decoded, 16))
+                return APKG_STALE;
+            return APKG_INVALID;
+        }
         errno = 0;
         if (pkg_fs_path_is_link(path) != 0 ||
             pkg_fs_canonical_dir(path, canonical, sizeof canonical))

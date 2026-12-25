@@ -6,10 +6,14 @@
 Publication is independent of catalogue review. Clients must separately trust
 channel and author keys. Only the supplied artifact is exported, never a
 managed root's private recovery/object store.
+
+With --keep N the new snapshot retains only the N newest builds of each
+authority/name/target; without an archive it only retires.
 """
 import argparse
 import contextlib
 import datetime
+import functools
 try:
     import fcntl
 except ImportError:
@@ -209,6 +213,184 @@ def replace_current(endpoint, expected_before, digest):
         staged.unlink(missing_ok=True)
 
 
+# Build order, as the engine's src/apkg/version.c and recent.c define it:
+# numbers ['-' kind N] ['-r' N], then the descriptor revision.
+VERSION = re.compile(r'([0-9]{1,9}(?:\.[0-9]{1,9}){0,7})(?:-(test|preview|rc)([0-9]{1,9}))?(?:-r([0-9]{1,9}))?')
+PRE_KINDS = ('test', 'preview', 'rc')
+
+def version_compare(a, b):
+    """-1, 0 or 1; 2 when the two versions have no defined order."""
+    parsed = []
+    for text in (a, b):
+        match = VERSION.fullmatch(text)
+        if not match:
+            return 2
+        parts = [int(x) for x in match.group(1).split('.')]
+        pre = PRE_KINDS.index(match.group(2)) if match.group(2) else None
+        parsed.append((parts, pre, int(match.group(3) or 0), int(match.group(4) or 0)))
+    (pa, ka, na, ra), (pb, kb, nb, rb) = parsed
+    width = max(len(pa), len(pb))
+    pa, pb = pa + [0] * (width - len(pa)), pb + [0] * (width - len(pb))
+    if pa != pb:
+        return -1 if pa < pb else 1
+    if ka != kb:
+        if ka is None:
+            return 1
+        if kb is None:
+            return -1
+        return 2
+    if ka is not None and na != nb:
+        return -1 if na < nb else 1
+    if ra != rb:
+        return -1 if ra < rb else 1
+    return 0
+
+def build_order(a, b):
+    x, y = a['descriptor']['body'], b['descriptor']['body']
+    order = version_compare(x['version'], y['version'])
+    if order == 0:
+        order = (int(x['revision']) > int(y['revision'])) - (int(x['revision']) < int(y['revision']))
+    if order == 2:
+        raise Refusal(f"{x['name']} {x['target']}: builds {x['version']} and {y['version']} have no defined order; nothing was retired")
+    return order
+
+def retire_entries(entries, keep):
+    """(kept, retired): the keep newest builds of each authority/name/target
+    stay, in the order clients use to select the newest."""
+    groups = {}
+    for entry in entries:
+        body = entry['descriptor']['body']
+        groups.setdefault((body['authority'], body['name'], body['target']), []).append(entry)
+    kept, retired = [], []
+    for group in groups.values():
+        if len(group) <= keep:
+            kept += group
+            continue
+        group.sort(key=functools.cmp_to_key(build_order), reverse=True)
+        kept += group[:keep]
+        retired += group[keep:]
+    return kept, retired
+
+def retired_summary(retired):
+    return sorted((dict(name=e['descriptor']['body']['name'], target=e['descriptor']['body']['target'],
+                        version=e['descriptor']['body']['version'], revision=e['descriptor']['body']['revision'])
+                   for e in retired), key=lambda r: (r['name'], r['target'], r['version'], r['revision']))
+
+def sweep_archives(endpoint, entries):
+    """Remove the archives the current snapshot no longer references: those
+    of retired builds, including after a retirement that stopped before its
+    removals. Runs under the writer lock, after current names the snapshot."""
+    wanted = {entry['archive']['sha256'] + '.pkg' for entry in entries}
+    removed = 0
+    for path in sorted((endpoint / 'archives').iterdir()):
+        if re.fullmatch('[0-9a-f]{64}\\.pkg', path.name) and path.name not in wanted \
+                and not path.is_symlink() and path.is_file():
+            path.unlink()
+            removed += 1
+    if removed:
+        flush_dir(endpoint / 'archives')
+    return removed
+
+def read_head(endpoint, engine, public, identity):
+    """(reference, entries, sequence, body) of the authenticated current
+    snapshot, or (None, [], 0, None) for a new channel."""
+    before = current(endpoint)
+    if before is None:
+        return None, [], 0, None
+    old_digest = before[:-1].decode()
+    previous = endpoint / 'snapshots' / old_digest
+    if previous.is_symlink() or not previous.is_dir():
+        raise Refusal('invalid snapshot directory')
+    document = read_small(previous / 'channel.json', META_MAX)
+    if hashlib.sha256(document).hexdigest() != old_digest:
+        raise Refusal('current snapshot digest mismatch')
+    verification = json.loads(engine_run(engine, 'verify-object', 'channel', previous / 'channel.json', previous / 'channel.signature.json'))
+    if verification['public_key'] != public or verification['sha256'] != old_digest:
+        raise Refusal('current channel signer differs; key rotation requires an explicit protocol')
+    snapshot = json.loads(document)
+    if snapshot['body']['id'] != identity:
+        raise Refusal('channel identity differs')
+    return before, snapshot['body']['entries'], int(snapshot['body']['sequence']), snapshot['body']
+
+def sign_snapshot(engine, key, temporary, entries, identity, sequence, reported_day):
+    """(document, envelope) of the next snapshot. The engine refuses an
+    invalid channel here, before anything is retained."""
+    entries.sort(key=lambda item: hashlib.sha256(encode(item['descriptor'])).digest())
+    candidate = dict(body=dict(entries=entries, id=identity, sequence=str(sequence), published_on=reported_day), format='apkg-json-1', requires=[], schema='1', type='channel')
+    document = encode(candidate)
+    if len(document) > META_MAX:
+        raise Refusal('channel metadata exceeds 16 MiB; retire older builds with --keep')
+    description = temporary / 'channel.json'
+    description.write_bytes(document)
+    return document, encode(json.loads(engine_run(engine, 'sign-object', key, 'channel', description)))
+
+def commit_snapshot(endpoint, engine, public, before, document, envelope):
+    """Retain the signed snapshot, verify it, then move current to it."""
+    digest = hashlib.sha256(document).hexdigest()
+    snapshot = endpoint / 'snapshots' / digest
+    directory(snapshot)
+    immutable_bytes(snapshot / 'channel.json', document)
+    immutable_bytes(snapshot / 'channel.signature.json', envelope)
+    flush_dir(snapshot)
+    flush_dir(endpoint / 'snapshots')
+    check = json.loads(engine_run(engine, 'verify-object', 'channel', snapshot / 'channel.json', snapshot / 'channel.signature.json'))
+    if check['public_key'] != public or check['sha256'] != digest:
+        raise Refusal('the new snapshot does not verify; current was not moved')
+    replace_current(endpoint, before, digest)
+    return digest
+
+def publication_day(args):
+    reported_day = getattr(args, 'published_on', None) or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    if datetime.date.fromisoformat(reported_day).isoformat() != reported_day:
+        raise Refusal('publication day must be YYYY-MM-DD')
+    return reported_day
+
+def keep_count(args):
+    keep = getattr(args, 'keep', None)
+    if keep is not None and keep < 1:
+        raise Refusal('--keep must be at least 1')
+    return keep
+
+def retire(args):
+    """Retire without publishing: the --keep newest builds of each
+    authority/name/target stay, in a snapshot one sequence later."""
+    reported_day = publication_day(args)
+    keep = keep_count(args)
+    if keep is None:
+        raise Refusal('an archive to publish, or --keep N to retire, is required')
+    if getattr(args, 'attestation', []):
+        raise Refusal('attestations are published with their archive')
+    if fcntl is None:
+        raise Refusal('publisher locking is not implemented on this host')
+    key = Path(args.sign).absolute()
+    if key.is_symlink() or not key.is_file():
+        raise Refusal('signing key must be a regular file')
+    key = key.resolve()
+    endpoint = Path(args.directory).absolute().resolve()
+    if key.is_relative_to(endpoint):
+        raise Refusal('signing key must be outside the public channel')
+    if not re.fullmatch('[0-9a-f]{32}', args.id):
+        raise Refusal('channel id must be 32 lowercase hex digits')
+    if current(endpoint) is None:
+        raise Refusal('the channel has no current snapshot')
+    public = json.loads(engine_run(args.engine, 'key-public', key))['public_key']
+    with tempfile.TemporaryDirectory(prefix='apkg-channel-') as temporary, writer_lock(endpoint):
+        before, entries, sequence, body = read_head(endpoint, args.engine, public, args.id)
+        if before is None:
+            raise Refusal('the channel has no current snapshot')
+        kept, retired = retire_entries(entries, keep)
+        if not retired:
+            removed = sweep_archives(endpoint, entries)
+            return dict(changed=False, sequence=str(sequence), snapshot=before[:-1].decode(), retired=[], archives_removed=removed)
+        if sequence == 2**64 - 1:
+            raise Refusal('channel sequence exhausted')
+        if body.get('published_on', '') > reported_day:
+            raise Refusal('publication day precedes the previous channel publication')
+        signed = sign_snapshot(args.engine, key, Path(temporary), kept, args.id, sequence + 1, reported_day)
+        digest = commit_snapshot(endpoint, args.engine, public, before, *signed)
+        removed = sweep_archives(endpoint, kept)
+        return dict(changed=True, sequence=str(sequence + 1), snapshot=digest, retired=retired_summary(retired), archives_removed=removed)
+
 def merge_observations(records):
     unique = {}
     for item in records:
@@ -219,9 +401,10 @@ def merge_observations(records):
     return [unique[k] for k in sorted(unique)]
 
 def publish(args):
-    reported_day = getattr(args, 'published_on', None) or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-    if datetime.date.fromisoformat(reported_day).isoformat() != reported_day:
-        raise Refusal('publication day must be YYYY-MM-DD')
+    if getattr(args, 'archive', None) is None:
+        return retire(args)
+    reported_day = publication_day(args)
+    keep = keep_count(args)
     claim_folders = getattr(args, 'attestation', [])
     if len(claim_folders) > 64:
         raise Refusal('at most 64 attestation folders may be supplied')
@@ -282,25 +465,8 @@ def publish(args):
         with writer_lock(endpoint):
             for name in ('archives', 'snapshots'):
                 directory(endpoint / name)
-            before = current(endpoint)
-            entries, sequence = [], 0
-            if before is not None:
-                old_digest = before[:-1].decode()
-                previous = endpoint / 'snapshots' / old_digest
-                if previous.is_symlink() or not previous.is_dir():
-                    raise Refusal('invalid snapshot directory')
-                document = read_small(previous / 'channel.json', META_MAX)
-                if hashlib.sha256(document).hexdigest() != old_digest:
-                    raise Refusal('current snapshot digest mismatch')
-                verification = json.loads(engine_run(args.engine, 'verify-object', 'channel', previous / 'channel.json', previous / 'channel.signature.json'))
-                if verification['public_key'] != public or verification['sha256'] != old_digest:
-                    raise Refusal('current channel signer differs; key rotation requires an explicit protocol')
-                snapshot = json.loads(document)
-                if snapshot['body']['id'] != args.id:
-                    raise Refusal('channel identity differs')
-                entries = snapshot['body']['entries']
-                sequence = int(snapshot['body']['sequence'])
-            found = False
+            before, entries, sequence, previous_body = read_head(endpoint, args.engine, public, args.id)
+            found = changed = False
             for position, old in enumerate(entries):
                 if hashlib.sha256(encode(old['descriptor'])).hexdigest() == descriptor_digest:
                     found = True
@@ -312,17 +478,13 @@ def publish(args):
                     merged = {k: v for k, v in old.items() if k != 'attestations'}
                     if observations or 'attestations' in old:
                         merged['attestations'] = observations
-                    if merged == old:
-                        retain_archive(endpoint / 'archives' / (archive_identity[0] + '.pkg'), archive, archive_identity)
-                        flush_dir(endpoint)
-                        return dict(changed=False, sequence=str(sequence), snapshot=before[:-1].decode(), archive_sha256=archive_identity[0])
-                    entries[position] = merged
+                    if merged != old:
+                        entries[position] = merged
+                        changed = True
                     break
-            if sequence == 2**64 - 1:
-                raise Refusal('channel sequence exhausted')
-            if before is not None and snapshot['body'].get('published_on', '') > reported_day:
-                raise Refusal('publication day precedes the previous channel publication')
             if not found:
+                # First days come from the related builds of the previous
+                # head, before any of them is retired below.
                 body = incoming['descriptor']['body']
                 related = [old for old in entries if all(old['descriptor']['body'][field] == body[field]
                     for field in ('authority', 'name'))]
@@ -334,35 +496,41 @@ def publish(args):
                     elif all(days): publication[field] = min(days)
                 if publication: incoming['publication'] = publication
                 entries.append(incoming)
-            entries.sort(key=lambda item: hashlib.sha256(encode(item['descriptor'])).digest())
-            candidate = dict(body=dict(entries=entries, id=args.id, sequence=str(sequence + 1), published_on=reported_day), format='apkg-json-1', requires=[], schema='1', type='channel')
-            document = encode(candidate)
-            if len(document) > META_MAX:
-                raise Refusal('channel metadata exceeds 16 MiB')
-            description = temporary / 'channel.json'
-            description.write_bytes(document)
-            envelope = encode(json.loads(engine_run(args.engine, 'sign-object', key, 'channel', description)))
-            digest = hashlib.sha256(document).hexdigest()
+                changed = True
+            retired = []
+            if keep is not None:
+                entries, retired = retire_entries(entries, keep)
+                if not any(hashlib.sha256(encode(e['descriptor'])).hexdigest() == descriptor_digest for e in entries):
+                    raise Refusal(f'the build is older than the {keep} newest of its package and target; nothing was published')
+            outcome = {} if keep is None else dict(retired=retired_summary(retired))
+            if not changed and not retired:
+                retain_archive(endpoint / 'archives' / (archive_identity[0] + '.pkg'), archive, archive_identity)
+                flush_dir(endpoint)
+                if keep is not None:
+                    outcome['archives_removed'] = sweep_archives(endpoint, entries)
+                return dict(changed=False, sequence=str(sequence), snapshot=before[:-1].decode(), archive_sha256=archive_identity[0], **outcome)
+            if sequence == 2**64 - 1:
+                raise Refusal('channel sequence exhausted')
+            if previous_body is not None and previous_body.get('published_on', '') > reported_day:
+                raise Refusal('publication day precedes the previous channel publication')
+            signed = sign_snapshot(args.engine, key, temporary, entries, args.id, sequence + 1, reported_day)
             retain_archive(endpoint / 'archives' / (archive_identity[0] + '.pkg'), archive, archive_identity)
-            snapshot = endpoint / 'snapshots' / digest
-            directory(snapshot)
-            immutable_bytes(snapshot / 'channel.json', document)
-            immutable_bytes(snapshot / 'channel.signature.json', envelope)
-            flush_dir(snapshot)
-            flush_dir(endpoint / 'snapshots')
-            replace_current(endpoint, before, digest)
-            return dict(changed=True, sequence=str(sequence + 1), snapshot=digest, archive_sha256=archive_identity[0])
-
+            digest = commit_snapshot(endpoint, args.engine, public, before, *signed)
+            if keep is not None:
+                outcome['archives_removed'] = sweep_archives(endpoint, entries)
+            return dict(changed=True, sequence=str(sequence + 1), snapshot=digest, archive_sha256=archive_identity[0], **outcome)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('archive')
+    parser.add_argument('archive', nargs='?', help='the PKG/1 archive to publish; omit it to retire only, with --keep')
     parser.add_argument('--directory', required=True)
     parser.add_argument('--id', required=True)
     parser.add_argument('--sign', required=True)
     parser.add_argument('--attestation', action='append', default=[], metavar='CLAIM-FOLDER',
                         help='append signed qualification observations without requiring review for publication')
     parser.add_argument('--published-on', help='publisher-reported UTC day YYYY-MM-DD; defaults to today')
+    parser.add_argument('--keep', type=int, metavar='N',
+                        help='retain only the N newest builds of each authority/name/target and remove the archives of the others')
     parser.add_argument('--engine', default=str(HERE / 'build/apkg'))
     args = parser.parse_args()
     try:

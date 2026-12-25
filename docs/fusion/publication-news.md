@@ -34,6 +34,8 @@ lets the publisher provide an explicit day. New versions preserve first dates
 from the related entries in the previous head. A newly introduced target gets
 its own first day and retains the application's known first day. Related older
 entries without dates prevent automatic backfilling of the missing history.
+Every build already carries the earliest days of the builds before it, so
+[retiring older builds](channels.md#retiring-old-builds) keeps the first days.
 An unchanged archive/observation publication remains idempotent and does not
 rewrite dates merely because it is retried another day. A changed publication
 cannot use a day earlier than the previous known head publication.

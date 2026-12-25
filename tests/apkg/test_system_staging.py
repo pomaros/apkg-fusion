@@ -61,8 +61,10 @@ class Staging(unittest.TestCase):
             self.assertIn('system=' + state, result.stdout.splitlines())
 
     def publish(self, version):
-        source = drawer(self.d, {'C/Copy': version, 'C/List': version,
+        source = drawer(self.d, {'C/Copy': version, 'C/List': version, 'C/Wait': 'same bytes',
                                  'S/Startup': 'default-' + version}, name='sys' + version)
+        # Identical bytes in every build; only the first lacks the execute bits.
+        (source / 'C/Wait').chmod(0o644 if version == '1.0' else 0o755)
         manifest = toml(NAME, version, ['S/Startup']).replace('v11', 'v1')
         source.with_name(source.name + '.arospkg.toml').write_text(manifest)
         archive = self.d / (version + '.pkg')
@@ -86,6 +88,7 @@ class Staging(unittest.TestCase):
         self.publish('1.0')
         self.ok(cli('channel-update', self.root, self.channel, CHANNEL, NAME,
                     '--target', TARGET, '--policy', self.policy, '--yes'))
+        self.assertEqual((self.root / 'C/Wait').stat().st_mode & 0o777, 0o644)
         (self.root / 'S/Startup').write_text('my settings')
         (self.root / 'C/User').write_text('mine')
         self.before = self.state.read_bytes()
@@ -112,6 +115,7 @@ class Staging(unittest.TestCase):
         self.assertFalse(self.pending.exists())
         for name in ('Copy', 'List'):
             self.assertEqual((self.root / 'C' / name).read_text(), '2.0')
+        self.assertEqual((self.root / 'C/Wait').stat().st_mode & 0o777, 0o755)
         self.assertEqual((self.root / 'S/Startup').read_text(), 'my settings')
         self.assertEqual((self.root / 'C/User').read_text(), 'mine')
         report = cli('verify', self.root, NAME, '--store', self.work / 'Store')
@@ -165,7 +169,18 @@ class Staging(unittest.TestCase):
         self.assertNotIn(url, record)
         self.assertEqual(self.stage().returncode, 7)
         self.assertEqual(self.pending.read_text(), record)
-        self.ok(self.boot(), 'applied')
+        applied = self.boot()
+        self.ok(applied, 'applied')
+        steps = [line.split()[1:3] for line in applied.stderr.splitlines()
+                 if line.startswith('[update] ')]
+        # The start is watched: storing the objects after the archive was read,
+        # and placing them, each count from nothing to the end.
+        read = max(i for i, step in enumerate(steps) if step[0] == 'fetch')
+        for phase in ('check', 'apply'):
+            counts = [step[1].split('/') for step in steps[read:] if step[0] == phase]
+            self.assertEqual(counts[0][0], '0', phase)
+            self.assertNotEqual(counts[-1][1], '0', phase)
+            self.assertEqual(counts[-1][0], counts[-1][1], phase)
         self.updated()
         self.ok(self.boot(), 'idle')
         self.ok(self.stage(), 'current')

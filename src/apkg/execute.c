@@ -837,6 +837,8 @@ static apkg_status recover_locked(apkg_ctx *c, apkg_result *result,
     }
     result_set(result, APKG_OK, decision ? APKG_COMMITTED : APKG_RESTORED);
     r = APKG_OK;
+    if (decision)
+        (void)ak_history_trim(c);
 done:
     free(raw);
     free(newstate);
