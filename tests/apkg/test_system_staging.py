@@ -133,10 +133,16 @@ class Staging(unittest.TestCase):
         self.assertEqual(self.pending.read_text(), record)
         applied = self.boot()
         self.ok(applied, 'applied')
-        counts = [line.split()[2].split('/') for line in applied.stderr.splitlines()
-                  if line.startswith('[update] apply ')]
-        self.assertEqual(counts[0][0], '0')
-        self.assertEqual(counts[-1][0], counts[-1][1])
+        steps = [line.split()[1:3] for line in applied.stderr.splitlines()
+                 if line.startswith('[update] ')]
+        # The start is watched: storing the objects after the archive was read,
+        # and placing them, each count from nothing to the end.
+        read = max(i for i, step in enumerate(steps) if step[0] == 'fetch')
+        for phase in ('check', 'apply'):
+            counts = [step[1].split('/') for step in steps[read:] if step[0] == phase]
+            self.assertEqual(counts[0][0], '0', phase)
+            self.assertNotEqual(counts[-1][1], '0', phase)
+            self.assertEqual(counts[-1][0], counts[-1][1], phase)
         self.updated()
         self.ok(self.boot(), 'idle')
         self.ok(self.stage(), 'current')

@@ -84,14 +84,16 @@ static apkg_event_action boot_progress(void *user, const apkg_event *event) {
                                          "apply", "commit", "recover"};
     boot_log *log = user;
     struct timespec now;
-    char line[96];
+    char line[96], total[24] = "";
     int complete, first = (int)event->phase != log->phase;
-    /* Files are counted beside the bytes; one of the two is enough. */
-    if (event->kind != APKG_EVENT_PROGRESS || event->total.state != APKG_KNOWN ||
-        event->unit.size != 5 || memcmp(event->unit.data, "bytes", 5) ||
+    /* Files are counted beside the bytes; one of the two is enough. A phase
+     * whose total is not known yet still says how far it is: silence is what
+     * a watchdog takes for a stopped machine. */
+    if (event->kind != APKG_EVENT_PROGRESS || event->unit.size != 5 || memcmp(event->unit.data, "bytes", 5) ||
         (size_t)event->phase >= sizeof phases / sizeof *phases)
         return APKG_CONTINUE;
-    complete = event->completed == event->total.value;
+    complete = event->total.state == APKG_KNOWN &&
+               event->completed == event->total.value;
     clock_gettime(CLOCK_MONOTONIC, &now);
     if (!first && now.tv_sec - log->last.tv_sec < 2 &&
         (!complete || log->complete))
@@ -99,9 +101,11 @@ static apkg_event_action boot_progress(void *user, const apkg_event *event) {
     log->last = now;
     log->phase = (int)event->phase;
     log->complete = complete;
-    snprintf(line, sizeof line, "[update] %s %llu/%llu bytes\n",
-             phases[event->phase], (unsigned long long)event->completed,
-             (unsigned long long)event->total.value);
+    if (event->total.state == APKG_KNOWN)
+        snprintf(total, sizeof total, "/%llu",
+                 (unsigned long long)event->total.value);
+    snprintf(line, sizeof line, "[update] %s %llu%s bytes\n",
+             phases[event->phase], (unsigned long long)event->completed, total);
 #ifdef __AROS__
     bug("%s", line);
 #else
