@@ -47,12 +47,12 @@ static int own_program_drawer(const char *path) {
     return same;
 }
 /* path is one buffer of AK_PATH bytes, extended and cut back in place. */
-static int walk(char *path, char *held, size_t size) {
+static int walk(char *path, char *held, size_t size, int own) {
     struct FileInfoBlock *fib;
     BPTR lock;
     size_t length = strlen(path);
     int result = probe(path);
-    if (result == 1 && own_program_drawer(path))
+    if (result == 1 && own && own_program_drawer(path))
         result = 0;
     if (result) {
         if (result == 1)
@@ -75,7 +75,7 @@ static int walk(char *path, char *held, size_t size) {
             errno = ENAMETOOLONG;
             result = -1;
         } else if (fib->fib_DirEntryType == ST_USERDIR)
-            result = walk(path, held, size);
+            result = walk(path, held, size, own);
         else if (fib->fib_DirEntryType < 0) {
             result = probe(path);
             if (result == 1)
@@ -100,7 +100,19 @@ int ak_in_use(const char *tree, char *held, size_t size) {
     }
     held[0] = 0;
     strcpy(path, tree);
-    return walk(path, held, size);
+    return walk(path, held, size, 1);
+}
+/* The same question for a tree about to be deleted: this program's own
+ * drawer counts too, it still runs from there. */
+int ak_held(const char *tree, char *held, size_t size) {
+    char path[AK_PATH];
+    if (!tree || !held || !size || strlen(tree) >= sizeof path) {
+        errno = EINVAL;
+        return -1;
+    }
+    held[0] = 0;
+    strcpy(path, tree);
+    return walk(path, held, size, 0);
 }
 #else
 /* A host lets an open file follow its tree without harm to the next reader
@@ -113,5 +125,8 @@ int ak_in_use(const char *tree, char *held, size_t size) {
     }
     held[0] = 0;
     return 0;
+}
+int ak_held(const char *tree, char *held, size_t size) {
+    return ak_in_use(tree, held, size);
 }
 #endif

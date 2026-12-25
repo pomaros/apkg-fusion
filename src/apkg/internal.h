@@ -162,6 +162,8 @@ int ak_empty(const ak_json *, int);
 apkg_status ak_fail(apkg_error **, apkg_status, const char *, const char *);
 /* 0 free, 1 held (the held drawer or file is named), -1 failure. */
 int ak_in_use(const char *tree, char *held, size_t size);
+/* The same without the exception for the drawer this program runs from. */
+int ak_held(const char *tree, char *held, size_t size);
 char *ak_copy(const void *, size_t);
 int ak_path(char *, const char *, const char *);
 int ak_read(const char *, unsigned char **, size_t *, size_t);
@@ -231,6 +233,8 @@ typedef struct {
 int ak_store_path(const apkg_ctx *, const char *kind, char out[AK_PATH]);
 apkg_status ak_store_claim(apkg_ctx *);
 apkg_status ak_store_prune(apkg_ctx *, uint64_t *, uint64_t *);
+apkg_status ak_history_prune(apkg_ctx *, const apkg_snapshot *, uint64_t *);
+apkg_status ak_history_trim(apkg_ctx *);
 int ak_system_path_reserved(const char *);
 int ak_policy_system(const ak_json *, const char *, const char *);
 int ak_policy_permission(const ak_json *, const char *);

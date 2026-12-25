@@ -364,6 +364,7 @@ under the mutation lock, refuses with `APKG_RECOVERY_REQUIRED` on a pending
 root so that a transaction never loses what it was approved with, and touches
 only regular files of the two store directories that carry the names the
 engine gives them. An interruption leaves a store that is merely less pruned.
+It also removes the [journals](journal.md) that rollback can no longer use.
 
 A committed system install, upgrade or repair prunes by itself, during
 execution or the recovery that finishes it. Nothing is lost by that: a system

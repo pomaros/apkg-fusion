@@ -2201,14 +2201,15 @@ clients.
   `channel-update` from an absent root through an upgrade with the pinned
   policy, the same call over HTTP, its recovery of an interrupted transaction,
   and a channel that retains three 4,000-file builds (2.7 MB of metadata);
-- store (7): a store on another directory with nothing created in or beside
-  the root but state, system files and journal history, pruned to the
+- store (8): a store on another directory with nothing created in or beside
+  the root but state, system files and the journal of the newest change, pruned to the
   installed version after install and after upgrade; an external store bound
   to one root, which another root cannot prune; explicit pruning that
   removes only engine-named unreferenced files; refusal under a pending
   transaction; repair that names the missing bytes without the store and the
   updater that fetches them again; the updater finishing a pending placement
-  whose objects were lost or corrupted; the library form;
+  whose objects were lost or corrupted; the library form; the journals a later
+  package change ended, removed at each commit and by an explicit prune;
 - mirror (5): a mirror made over the HTTP fixture and an install and an
   upgrade applied from it with the server stopped, the root untouched by
   mirroring and nothing fetched twice; a source repository and foreign

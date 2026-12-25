@@ -146,9 +146,14 @@ class LatestRollback(unittest.TestCase):
             ctx = init(root)
             operations.install(ctx, descriptor(name='a'))
             old = history(root)
+            kept = Path(temporary) / 'kept'
+            shutil.copytree(old, kept)
             operations.install(ctx, descriptor(name='b'))
             latest = history(root)
-            old.rename(root.with_name(root.name + '.apkg-history.' + 'f' * 32))
+            # The second install ended the rollback of the first and removed its
+            # journal. One that is still there, a removal that failed, is not chosen either.
+            self.assertFalse(old.exists())
+            kept.rename(root.with_name(root.name + '.apkg-history.' + 'f' * 32))
             latest.rename(root.with_name(root.name + '.apkg-history.' + '0' * 32))
             before = (root / '.apkg/state').read_bytes()
             code, plan = plan_last(ctx, 'a')

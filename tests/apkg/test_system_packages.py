@@ -168,6 +168,10 @@ def root_state(c):
     return value
 
 
+def histories(root):
+    return sorted(p.name for p in root.parent.glob(root.name + '.apkg-history.*'))
+
+
 def leftovers(root):
     return [str(p) for p in root.rglob('*') if p.name.startswith(('.apkg-placing', '.pkgold'))]
 
@@ -1719,9 +1723,9 @@ class SystemStore(unittest.TestCase):
             store.mkdir()
             done = clients.cli(*update, '--target', TARGET, '--yes', '--store', store)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            # Beside the root: its archived journals, nothing else.
+            # Beside the root: the journal of its newest change, nothing else.
             beside = sorted(x.name.rsplit('.', 1)[0] for x in d.iterdir() if x.name.startswith('root.'))
-            self.assertEqual(beside, ['root.apkg-history', 'root.apkg-history'])
+            self.assertEqual(beside, ['root.apkg-history'])
             # Inside the root: the state and the system's own files.
             self.assertEqual(sorted(x.name for x in root.iterdir()), ['.apkg', 'C', 'S'])
             self.assertEqual(sorted(x.name for x in (root / '.apkg').iterdir()), ['state'])
@@ -1784,6 +1788,55 @@ class SystemStore(unittest.TestCase):
             done, text = confirmed(self, 'repair', root, 'aros-system', '--store', store)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertEqual((root / 'C/Copy').read_text(), 'copy-1')
+
+    def test_prune_drops_the_journals_that_rollback_can_no_longer_use(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            root, update = self.channel(d)
+            self.assertEqual(clients.cli(*update, '--target', TARGET, '--yes').returncode, 0)
+            state = (root / '.apkg/state').read_bytes()
+            # Each committed change drops the journals it ended.
+            current = histories(root)
+            self.assertEqual(len(current), 1)
+            self.assertEqual((root.parent / current[0] / 'new-state').read_bytes(), state)
+            # One that a commit could not drop: the result of an earlier package change.
+            earlier = json.loads(state)
+            self.assertGreater(int(earlier['body']['package_generation']), 1)
+            earlier['body']['package_generation'] = '1'
+            ended = root.parent / (root.name + '.apkg-history.' + 'ef' * 16)
+            (ended / 'old-0/Drawer').mkdir(parents=True)
+            (ended / 'old-0/Drawer/program').write_text('an old version')
+            (ended / 'new-state').write_bytes(json.dumps(earlier, sort_keys=True, separators=(',', ':')).encode())
+            # A removal that was cut short, and things that only look like a journal.
+            cut = root.parent / (root.name + '.apkg-pruned.' + 'ab' * 16)
+            (cut / 'old-0/Drawer').mkdir(parents=True)
+            (cut / 'old-0/Drawer/program').write_text('left behind')
+            unreadable = root.parent / (root.name + '.apkg-history.' + 'cd' * 16)
+            unreadable.mkdir()
+            other = root.parent / (root.name + '.apkg-history.notes')
+            other.mkdir()
+            (ended / 'old-0/Drawer/locked').mkdir()
+            (ended / 'old-0/Drawer/locked/file').write_text('in a read-only drawer')
+            (ended / 'old-0/Drawer/locked').chmod(0o500)
+            # The same journal name under another root is not this root's.
+            foreign = root.parent / ('other.apkg-history.' + 'ef' * 16)
+            foreign.mkdir()
+            done = clients.cli('prune', root)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertFalse(ended.exists())
+            self.assertTrue(foreign.exists())
+            self.assertEqual([p.name for p in root.parent.glob(root.name + '.apkg-pruned.*')], [])
+            self.assertEqual(histories(root), sorted(current + [unreadable.name, other.name]))
+            self.assertFalse(cut.exists())
+            self.assertEqual((root / '.apkg/state').read_bytes(), state)
+            self.assertEqual(clients.cli('prune', root).returncode, 0)
+            # A removed journal of this root is out of date; another name was never one.
+            code, c = open_ctx(root, 1)
+            self.assertEqual(op(c, 'rollback', str(ended))[0], 8)
+            self.assertEqual(op(c, 'rollback', str(foreign) + 'x')[0], 1)
+            self.assertEqual(op(c, 'rollback', str(root.parent / ('other.apkg-history.' + 'ab' * 16)))[0], 1)
+            lib.apkg_close(c)
+            self.assertEqual(clients.cli('verify', root, 'aros-system').returncode, 0)
 
     def test_prune_refuses_under_a_pending_transaction(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1895,8 +1948,10 @@ class SystemStore(unittest.TestCase):
             self.assertFalse(Path(str(root) + '.apkg-objects').exists())
             (store / 'objects' / ('ab' * 32)).write_bytes(b'x')
             files, size = C.c_uint64(), C.c_uint64()
+            self.assertEqual(len(histories(root)), 1)
             self.assertEqual(lib.apkg_store_prune(c, C.byref(files), C.byref(size), None), 0)
             self.assertEqual((files.value, size.value), (1, 1))
+            self.assertEqual(len(histories(root)), 1)
             self.assertEqual([x.name for x in (store / 'objects').iterdir()], [hashlib.sha256(b'copy-1').hexdigest()])
             lib.apkg_close(c)
             code, reader = open_ctx(root, 0, store=store)
