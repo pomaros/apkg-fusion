@@ -519,3 +519,9 @@ apkg_status ak_http_get_open(const char *url, uint64_t maximum, int output,
                              ak_import_progress *progress) {
     return http_get(url, maximum, output, NULL, NULL, progress, 1);
 }
+/* A typed URL (a query is allowed) read into memory, for an answer that is
+ * a small document and no file. */
+apkg_status ak_http_get_typed(const char *url, uint64_t maximum,
+                              unsigned char **bytes, size_t *size) {
+    return http_get(url, maximum, -1, bytes, size, NULL, 1);
+}

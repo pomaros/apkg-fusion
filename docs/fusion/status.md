@@ -2204,7 +2204,7 @@ clients.
 | `src/apkg/client_update.c` | the request form and the unattended `apkg_client_channel_update` |
 | `src/apkg/client_mirror.c` | the verified channel mirror |
 
-`tests/apkg/test_system_packages.py` has 61 host cases:
+`tests/apkg/test_system_packages.py` has 70 host cases:
 
 - engine (18): placement among a user's files with modes and no staged tree;
   ownership of identical bytes without a write; conflict, takeover as a plan
@@ -2234,6 +2234,14 @@ clients.
   interrupted recovery; a replacement stopped between its renames finished
   under either primitive; a missing retained object; a first installation;
   recovery progress events;
+- modes (7): a mode-only change planned under `modes`, presented, applied in
+  place without a rewrite and verified; a mode changed after the preview is
+  stale; mode bits a user changed kept bit by bit through an upgrade, written
+  and unwritten files alike, reported by verify and restored by repair, a
+  preserved configuration's mode left alone; an identical unowned file given
+  its signed mode on install; process death before, during and after the mode
+  step rolled forward; a file edited while pending keeps its mode and is
+  recorded as kept; a pending record from before `modes` recovers;
 - scale (1): 4,000 files in 80 directories installed, verified and upgraded
   with default budgets, in about 4 s on the development host;
 - builder and clients (7): the drawer mapped to the root, builder refusals,
@@ -2241,16 +2249,19 @@ clients.
   `channel-update` from an absent root through an upgrade with the pinned
   policy, the same call over HTTP, its recovery of an interrupted transaction,
   and a channel that retains three 4,000-file builds (2.7 MB of metadata);
-- store (6): a store on another directory with nothing created in or beside
-  the root but state, system files and journal history, pruned to the
-  installed version after install and after upgrade; explicit pruning that
+- store (8): a store on another directory with nothing created in or beside
+  the root but state, system files and the journal of the newest change, pruned to the
+  installed version after install and after upgrade; an external store bound
+  to one root, which another root cannot prune; explicit pruning that
   removes only engine-named unreferenced files; refusal under a pending
   transaction; repair that names the missing bytes without the store and the
   updater that fetches them again; the updater finishing a pending placement
-  whose objects were lost or corrupted; the library form;
-- mirror (4): a mirror made over the HTTP fixture and an install and an
+  whose objects were lost or corrupted; the library form; the journals a later
+  package change ended, removed at each commit and by an explicit prune;
+- mirror (5): a mirror made over the HTTP fixture and an install and an
   upgrade applied from it with the server stopped, the root untouched by
-  mirroring and nothing fetched twice; process death within the archive, after
+  mirroring and nothing fetched twice; a source repository and foreign
+  directories refused as destinations; process death within the archive, after
   it and before `current` moves; a damaged archive, a leftover partial file, a
   stale `current` and an altered snapshot replaced; a tampered transfer and a
   cancelled one publishing nothing.
@@ -2278,8 +2289,9 @@ Limits and open work:
 - Neither transport resumes a transfer. On AROS the inherited HTTP client
   writes a transfer to its own temporary file before the engine copies it to
   its destination, so a fetched archive briefly exists twice.
-- `amiga` metadata on a system package refuses, on hosts and natively; file
-  identity is the content hash and modes of unchanged files are not corrected.
+- `amiga` metadata on a system package refuses, on hosts and natively. File
+  identity is the content hash; a mode is set in place with `chmod`, which on
+  AROS replaces the protection bits beyond the mode as a write does.
 - A mirror carries one package; its dependencies are not mirrored.
 - PkgManager installs and upgrades system packages through the shared client
   but has no control for the takeover input, the store or the mirror.
@@ -2295,7 +2307,8 @@ Limits and open work:
 The [handoff](system-staging.md) uses the common mirror selection, channel
 plan, store and journal. The [host suite](../../tests/apkg/test_system_staging.py)
 covers a signed v1 fixture, offline application after stopping the HTTP
-server, interrupted placement and recovery, loss of the request or retained
+server, a file whose bytes stay and whose mode gains the execute bits,
+interrupted placement and recovery, loss of the request or retained
 objects, and a retry between commit and acknowledgement. Object restoration
 counts distinct digests when several files share the same content. Negative
 cases include policy and root mismatch, changed metadata, corrupt transfers,
@@ -2306,6 +2319,24 @@ The client cross-links for AArch64 AROS v1 hosted and native. The running
 `SYS:` check, handler flushes, physical reset during placement and recovery,
 and startup from the updated volume still need target qualification. A host
 process exit cannot establish power-loss durability.
+
+## Channel retirement
+
+`tools/apkg-channel --keep N` [retires old builds](channels.md#retiring-old-builds)
+so that a channel of system packages stays under the 16 MiB snapshot bound.
+The [host suite](../../tests/apkg/test_channel_retirement.py) has four cases on
+real signed system-package archives: retirement in the same snapshot as a
+publication and on its own, per authority/name/target with a second target
+and a second package untouched, the sequence advanced by one and the new
+snapshot verified under the channel key, the archives of retired builds
+removed and only those, first days kept across the retirement of the build
+that recorded them, an unchanged publication and an empty retirement that do
+not move `current`, a root updated across the retirements by `channel-update`
+and `channel-mirror` (`ready`, then `current`), builds without a defined order
+refused, a build older than those kept refused, archives left by an
+interrupted retirement removed by the next one, and the refusals for a
+missing rule, a missing channel and an earlier day. Host only, as for the rest
+of the producer.
 
 ## Replacement without ReplaceObject
 
@@ -2330,6 +2361,33 @@ the earlier file, a missing file and a size limit changing nothing, and refused
 URLs and outputs writing nothing. The API case also runs through the built-in
 client (`make test-apkg-http-client`). The AROS build links it; no fetch has
 run on AROS yet.
+
+## Project search
+
+[`apkg discover`](channels.md#project-search) lists the projects a project
+index names for some words, with no root or trust and no index built in.
+Seven host cases ([`test_discover.py`](../../tests/apkg/test_discover.py))
+cover the encoded words and the listed rows, control characters, escape
+sequences and a `javascript:` address kept from the terminal, the service
+taken from `APKG_DISCOVER` and a refusal that sends nothing without one,
+canonical `--json` rows, rows beyond fifty counted, an empty answer, and
+refused templates, answers and servers. On AROS the command ran once on a
+PomAROS M1 (system of 2026-12-24, built with that system's SDK) against
+`http://amigadex.com/api/check?description={searchTerms}` and listed 15 rows.
+
+PkgManager lists the same answer in its
+[similar-projects window](channels.md#project-search). Its worker job
+([`pm_similar.c`](../../components/arospkg/src/pkgmanager/pm_similar.c)) is
+built with the engine on the host
+([`test_pm_similar.c`](../../tests/apkg/test_pm_similar.c)) and driven by five
+more cases of `test_discover.py`: the reader of the packed answer and the host
+name shown, rows reaching the window one line each, rows beyond fifty
+counted, an empty answer, and refusals that carry the reason and no answer.
+The window itself has no host test. On the same M1, `PkgManager --no-auto
+--similar cpython` with the `https://` form of that template listed 15
+projects with their links, and without `APKG_DISCOVER` it showed how to set
+one and started no job. Opening a listed link and a search made while another
+operation runs were not exercised there.
 
 ## Clean-workspace alpha scenario
 

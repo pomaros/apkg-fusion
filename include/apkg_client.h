@@ -23,6 +23,29 @@ apkg_status apkg_client_fetch(const char *url, const char *output,
                               const char *expected_sha256, uint64_t maximum,
                               apkg_digest *digest, uint64_t *size,
                               apkg_error **);
+/* Ask a project index which projects resemble `words`. `service` is a URL
+ * template holding {searchTerms} once, as an OpenSearch description gives
+ * it; the engine has none built in, and the words are sent to that address
+ * only. No root or trust is involved and a row installs nothing: it names a
+ * project and the page it lives on. The answer is JSON, an array of objects
+ * or an object whose "items" is one; "full_name" or "name", "description",
+ * "url", "platforms" and "score" (0 to 1) are read. Texts are one line of
+ * printable ASCII; url is "" unless it is an http(s) address; score is 0 to
+ * 100, or -1 when the index gave none. At most 50 rows are kept. */
+typedef struct {
+    const char *name, *description, *url, *platforms;
+    int score;
+} apkg_discovery_row;
+typedef struct apkg_discovery apkg_discovery;
+apkg_status apkg_client_discover(const char *service, const char *words,
+                                 apkg_discovery **, apkg_error **);
+size_t apkg_discovery_count(const apkg_discovery *);
+/* Rows the index sent beyond those kept. */
+size_t apkg_discovery_more(const apkg_discovery *);
+const apkg_discovery_row *apkg_discovery_at(const apkg_discovery *, size_t);
+apkg_status apkg_discovery_format(const apkg_discovery *, int json, char **,
+                                  apkg_error **);
+void apkg_discovery_free(apkg_discovery *);
 /* The reader of authors' ZIP and LHA archives: unpack `archive` below the
  * existing drawer `directory`, every member at its path in the archive, and
  * return 0, or nonzero with a one-line reason in `why`. A channel may name

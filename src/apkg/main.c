@@ -6,7 +6,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
+#ifdef __AROS__
+#include <aros/debug.h>
+#endif
 static int confirm(void *user, const apkg_plan *plan, const char *text) {
     const char *expected = user;
     char digest[65];
@@ -71,6 +75,48 @@ static int approve_all(void *user, const apkg_plan *plan, const char *text) {
 #ifdef APKG_UNPACK
 int ak_unpack_author_archive(const char *, const char *, char[160]);
 #endif
+/* system-boot runs before there is a desktop and can place files for minutes.
+ * The system log gets the first count of each phase, then one at most every
+ * two seconds, and the last: whoever watches the start sees that it moves.
+ * Other hosts have no system log and get the lines on stderr. */
+typedef struct {
+    struct timespec last;
+    int phase, complete;
+} boot_log;
+static apkg_event_action boot_progress(void *user, const apkg_event *event) {
+    static const char *const phases[] = {"check", "fetch", "stage",
+                                         "apply", "commit", "recover"};
+    boot_log *log = user;
+    struct timespec now;
+    char line[96], total[24] = "";
+    int complete, first = (int)event->phase != log->phase;
+    /* Files are counted beside the bytes; one of the two is enough. A phase
+     * whose total is not known yet still says how far it is: silence is what
+     * a watchdog takes for a stopped machine. */
+    if (event->kind != APKG_EVENT_PROGRESS || event->unit.size != 5 || memcmp(event->unit.data, "bytes", 5) ||
+        (size_t)event->phase >= sizeof phases / sizeof *phases)
+        return APKG_CONTINUE;
+    complete = event->total.state == APKG_KNOWN &&
+               event->completed == event->total.value;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (!first && now.tv_sec - log->last.tv_sec < 2 &&
+        (!complete || log->complete))
+        return APKG_CONTINUE;
+    log->last = now;
+    log->phase = (int)event->phase;
+    log->complete = complete;
+    if (event->total.state == APKG_KNOWN)
+        snprintf(total, sizeof total, "/%llu",
+                 (unsigned long long)event->total.value);
+    snprintf(line, sizeof line, "[update] %s %llu%s bytes\n",
+             phases[event->phase], (unsigned long long)event->completed, total);
+#ifdef __AROS__
+    bug("%s", line);
+#else
+    fputs(line, stderr);
+#endif
+    return APKG_CONTINUE;
+}
 static int apkg_main(int argc, char **argv) {
 #ifdef APKG_UNPACK
     /* Channel archives may be rebuilt from authors' ZIP and LHA archives. */
@@ -162,6 +208,10 @@ static int apkg_main(int argc, char **argv) {
         }
         apkg_system_request q = {APKG_CONTRACT_VERSION, sizeof q, argv[2],
                                   argv[3], argv[4], argv[5], NULL};
+        boot_log log = {.phase = -1};
+        apkg_observer observer = {boot_progress, &log, NULL};
+        if (!stage)
+            q.observer = &observer;
         if (stage)
             code = apkg_client_system_stage(&q, argv[6], &outcome, &e);
         else if (ak_read(argv[7], &policy, &size, AK_MAX))
@@ -230,7 +280,7 @@ static int apkg_main(int argc, char **argv) {
             "channel-validate JSONFILE\nattestation-check ROOT FOLDER\nsource-outdated ROOT PROFILE [FIELD]\noutdated ROOT ENDPOINT CHANNEL-ID [FIELD]\n"
             "keygen|key-public KEYFILE | sign-object KEYFILE "
             "descriptor|channel|attestation "
-            "JSONFILE\nfetch URL [OUTPUT|-] [--sha256 HEX] [--max-bytes N]\npush-sign KEYFILE REQUESTFILE | push-verify PUBLIC-KEY SIGNATURE REQUESTFILE\nverify-object descriptor|channel|attestation JSONFILE SIGNATURE\n"
+            "JSONFILE\ndiscover WORDS... [--service URL-WITH-{searchTerms}] [--json]\nfetch URL [OUTPUT|-] [--sha256 HEX] [--max-bytes N]\npush-sign KEYFILE REQUESTFILE | push-verify PUBLIC-KEY SIGNATURE REQUESTFILE\nverify-object descriptor|channel|attestation JSONFILE SIGNATURE\n"
             "archive-check ROOT ARCHIVE\nchannel-fetch ROOT ENDPOINT "
             "CHANNEL-ID INDEX [MIN-SEQUENCE]\nchannel-install ROOT ENDPOINT "
             "CHANNEL-ID SNAPSHOT-SHA256 DESCRIPTOR-SHA256 [--recommends] "
@@ -608,6 +658,52 @@ static int apkg_main(int argc, char **argv) {
         apkg_channel_free(channel);
         apkg_error_free(e);
         apkg_close(c);
+        return (int)code;
+    }
+    if (!strcmp(argv[1], "discover")) {
+        const char *service = NULL;
+        char words[512] = "", *text = NULL;
+        apkg_discovery *found = NULL;
+        apkg_error *e = NULL;
+        int json = 0, bad = 0;
+        for (int i = 2; i < argc && !bad; i++) {
+            if (!strcmp(argv[i], "--service") && i + 1 < argc && !service)
+                service = argv[++i];
+            else if (!strcmp(argv[i], "--json") && !json)
+                json = 1;
+            else if (!strncmp(argv[i], "--", 2) ||
+                     strlen(words) + strlen(argv[i]) + 2 > sizeof words)
+                bad = 1;
+            else {
+                if (*words)
+                    strcat(words, " ");
+                strcat(words, argv[i]);
+            }
+        }
+        if (bad || !*words) {
+            fprintf(stderr, "Usage: apkg discover WORDS... [--service "
+                            "URL-WITH-{searchTerms}] [--json]\n");
+            return APKG_INVALID;
+        }
+        /* Not built in: --service, or the variable a distribution sets. */
+        if (!service)
+            service = getenv("APKG_DISCOVER");
+        code = apkg_client_discover(service, words, &found, &e);
+        if (!code)
+            code = apkg_discovery_format(found, json, &text, &e);
+        if (code) {
+            const apkg_error_view *v = e ? apkg_error_get(e) : NULL;
+            fprintf(stderr, "apkg discover: %.*s%s%.*s (status %d)\n",
+                    v ? (int)v->message.size : 0,
+                    v && v->message.data ? v->message.data : "",
+                    v && v->subject.size ? ": " : "",
+                    v ? (int)v->subject.size : 0,
+                    v && v->subject.data ? v->subject.data : "", (int)code);
+            apkg_error_free(e);
+        } else
+            fputs(text, stdout);
+        apkg_client_text_free(text);
+        apkg_discovery_free(found);
         return (int)code;
     }
     if (!strcmp(argv[1], "fetch")) {

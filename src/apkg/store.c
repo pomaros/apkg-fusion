@@ -217,6 +217,19 @@ static apkg_status prune_directory(apkg_ctx *c, const char *kind,
         code = APKG_IO;
     return code;
 }
+/* Caller holds the mutation lock. A committed change ends the rollback of
+ * every earlier one, so their journals go; the store keeps its bytes. A
+ * failure leaves journals behind, nothing else. */
+apkg_status ak_history_trim(apkg_ctx *c) {
+    apkg_snapshot *s = NULL;
+    apkg_status code = ak_snapshot(c, &s, NULL);
+    if (code)
+        return code;
+    code = s->view.state == APKG_ROOT_READY ? ak_history_prune(c, s, NULL)
+                                            : APKG_RECOVERY_REQUIRED;
+    apkg_snapshot_free(s);
+    return code;
+}
 /* Caller holds the mutation lock. */
 apkg_status ak_store_prune(apkg_ctx *c, uint64_t *files, uint64_t *bytes) {
     apkg_snapshot *s = NULL;
@@ -240,6 +253,8 @@ apkg_status ak_store_prune(apkg_ctx *c, uint64_t *files, uint64_t *bytes) {
         code = prune_directory(c, "objects", &keep, files, bytes);
     if (!code)
         code = prune_directory(c, "archives", &keep, files, bytes);
+    if (!code)
+        code = ak_history_prune(c, s, NULL);
     free(keep.names);
     apkg_snapshot_free(s);
     return code;

@@ -594,8 +594,11 @@ apkg_status apkg_execute(apkg_ctx *, const apkg_plan *, apkg_approval *,
  * stays; bytes kept only for the rollback of an earlier bundle transaction
  * go, and that rollback then refuses. WRITE mode and a READY root: a pending
  * transaction is never pruned under. Only regular files of the two store
- * directories with the names the engine gives them are touched. Counters may
- * be NULL. apkg_execute does this itself after committing a system package. */
+ * directories with the names the engine gives them are touched. The journals
+ * of completed transactions kept beside the root go too, except those of the
+ * newest package change and of what followed it: only they can be rolled
+ * back. The counters are the store's and may be NULL. apkg_execute does this
+ * itself after committing a system package. */
 apkg_status apkg_store_prune(apkg_ctx *, uint64_t *files_removed,
                              uint64_t *bytes_removed, apkg_error **);
 /* Explicit recovery only; does not install new packages or expand authority. */

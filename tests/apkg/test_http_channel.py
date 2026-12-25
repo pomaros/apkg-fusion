@@ -130,6 +130,17 @@ class HttpChannels(unittest.TestCase):
      e=event.contents;events.append((bytes(e.operation_id.bytes),e.sequence,e.completed,e.phase));return int(e.phase==1 and e.completed>=65536)
     observer=Observer(cancel,None,None);server.mode='slow';code,obj=fetch(c,ch,observer=C.byref(observer));self.assertEqual(code,16);self.assertFalse(obj);self.assertEqual(len({e[0] for e in events}),1);self.assertIn(0,[e[3] for e in events]);self.assertIn(1,[e[3] for e in events]);self.assertEqual([e[2] for e in events],sorted(e[2] for e in events));self.assertEqual((root/'.apkg/state').read_bytes(),before);cache=Path(str(root)+'.apkg-archives');self.assertFalse(list(cache.glob('.incoming.*')));self.assertFalse(list(cache.glob('*.pkg')))
     cancel_token=C.c_void_p();self.assertEqual(lib.apkg_cancel_create(C.byref(cancel_token)),0);lib.apkg_cancel_request(cancel_token);observer=Observer(EVENT_FN(),None,cancel_token);self.assertEqual(fetch(c,ch,observer=C.byref(observer))[0],16);lib.apkg_cancel_free(cancel_token);lib.apkg_channel_free(ch);lib.apkg_close(c)
+ def test_one_operation_counts_the_transfer_and_the_admission(self):
+  with tempfile.TemporaryDirectory() as d:
+   d=Path(d);package,endpoint,published=fixture(d,large=True);root=d/'root';state(root,policy=seed());code,c=open_ctx(root,1);code,ch=open_file(c,endpoint);self.assertEqual(code,0);events=[]
+   @EVENT_FN
+   def seen(user,event):
+    e=event.contents;events.append((bytes(e.operation_id.bytes),e.sequence,e.phase,e.completed,e.total.value));return 0
+   observer=Observer(seen,None,None);code,obj=fetch(c,ch,observer=C.byref(observer));self.assertEqual(code,0)
+   self.assertEqual(len({e[0] for e in events}),1);self.assertEqual([e[1] for e in events],list(range(1,len(events)+1)))
+   size=events[0][4];self.assertEqual({e[4] for e in events},{size});last=max(i for i,e in enumerate(events) if e[2]==1);self.assertEqual(events[last][3],size)
+   admitted=[e[3] for e in events[last+1:] if e[2]==0];self.assertEqual(admitted[0],0);self.assertEqual(admitted[-1],size);self.assertEqual(admitted,sorted(admitted));self.assertGreater(len(admitted),2)
+   lib.apkg_package_free(obj);lib.apkg_channel_free(ch);lib.apkg_close(c)
  def test_signed_reference_to_different_valid_archive_is_refused(self):
   with tempfile.TemporaryDirectory() as d:
    d=Path(d);package,endpoint,published=fixture(d);other=artifact(d,'other');other_data=other.read_bytes();other_sha=hashlib.sha256(other_data).hexdigest();(endpoint/'archives'/(other_sha+'.pkg')).write_bytes(other_data)

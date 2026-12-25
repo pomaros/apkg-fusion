@@ -168,6 +168,10 @@ def root_state(c):
     return value
 
 
+def histories(root):
+    return sorted(p.name for p in root.parent.glob(root.name + '.apkg-history.*'))
+
+
 def leftovers(root):
     return [str(p) for p in root.rglob('*') if p.name.startswith(('.apkg-placing', '.pkgold'))]
 
@@ -1214,6 +1218,174 @@ class SystemRecoveryGaps(unittest.TestCase):
             lib.apkg_close(c)
 
 
+def moded(path, text, mode, config=False):
+    return dict(payload(path, text, config), mode=str(mode))
+
+
+def mode_of(path):
+    return path.stat().st_mode & 0o777
+
+
+class SystemModes(unittest.TestCase):
+    """A signed mode reaches the file even when its bytes do not change, and
+    mode bits its user changed since the old list stay theirs."""
+
+    def tearDown(self):
+        lib.apkg_test_fault(0, 0)
+        lib.pkg_fs_test_replace(0, 0)
+
+    OLD = [folder('C'), moded('C/Wait', 'wait', 0o644), moded('C/Run', 'run-1', 0o644)]
+    NEW = [folder('C'), moded('C/Wait', 'wait', 0o755), moded('C/Run', 'run-2', 0o755)]
+
+    def test_a_mode_only_change_is_planned_and_applied(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, c = system_root(d)
+            apply(self, c, system(self.OLD))
+            self.assertEqual(mode_of(root / 'C/Wait'), 0o644)
+            before = (root / 'C/Wait').stat()
+            code, p, subject = plan(c, system(self.NEW, version='2.0'), 'upgrade')
+            self.assertEqual(code, 0, subject)
+            record = records(p)[0]
+            self.assertEqual((record['write'], record['overwrite'], record['bytes']), (['C/Run'], [], str(len('run-2'))))
+            self.assertEqual(record['modes'], [dict(mode='493', path='C/Wait')])
+            text = C.c_void_p()
+            self.assertEqual(lib.apkg_plan_format(p, C.byref(text)), 0)
+            self.assertIn('Set mode C/Wait; mode 493 (755)\n', owned_text(text))
+            self.assertEqual(run_plan(c, p), (0, COMMITTED))
+            lib.apkg_plan_free(p)
+            self.assertEqual((mode_of(root / 'C/Wait'), mode_of(root / 'C/Run')), (0o755, 0o755))
+            after = (root / 'C/Wait').stat()
+            self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))   # not rewritten
+            self.assertIn('\nok 3\nchanged 0\nedited 0\nmissing 0\n', verify(root)[1])
+            lib.apkg_close(c)
+
+    def test_a_mode_changed_after_the_preview_is_stale(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, c = system_root(d)
+            apply(self, c, system(self.OLD))
+            code, p, subject = plan(c, system(self.NEW, version='2.0'), 'upgrade')
+            self.assertEqual(code, 0, subject)
+            state = (root / '.apkg/state').read_bytes()
+            (root / 'C/Wait').chmod(0o600)
+            self.assertEqual(run_plan(c, p), (STALE, 0))
+            self.assertEqual((root / '.apkg/state').read_bytes(), state)
+            self.assertEqual(mode_of(root / 'C/Wait'), 0o600)
+            lib.apkg_plan_free(p)
+            lib.apkg_close(c)
+
+    def test_mode_bits_a_user_changed_stay_theirs_until_repair(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, c = system_root(d)
+            apply(self, c, system([folder('C'), moded('C/Tool', 'tool', 0o755), moded('C/Lib', 'lib', 0o644),
+                                   moded('C/Bin', 'bin-1', 0o755), moded('C/Same', 'same', 0o644),
+                                   folder('S'), moded('S/Prefs', 'prefs', 0o644, True)]))
+            for path, mode in (('C/Tool', 0o700), ('C/Lib', 0o600), ('C/Bin', 0o700), ('S/Prefs', 0o600)):
+                (root / path).chmod(mode)
+            record = apply(self, c, system([folder('C'), moded('C/Tool', 'tool', 0o755), moded('C/Lib', 'lib', 0o755),
+                                            moded('C/Bin', 'bin-2', 0o755), moded('C/Same', 'same', 0o755),
+                                            folder('S'), moded('S/Prefs', 'prefs', 0o644, True)], version='2.0'), 'upgrade')
+            # C/Lib: group and other read were removed by hand and stay removed;
+            # the execute bits the new list adds arrive. C/Bin is written with
+            # its user's bits. C/Same had no edit: it takes the signed mode.
+            self.assertEqual(record['write'], ['C/Bin'])
+            self.assertEqual(record['modes'], [dict(mode=str(0o700), path='C/Bin'), dict(mode=str(0o711), path='C/Lib'),
+                                               dict(mode='493', path='C/Same')])
+            self.assertEqual({p: mode_of(root / p) for p in ('C/Tool', 'C/Lib', 'C/Bin', 'C/Same', 'S/Prefs')},
+                             {'C/Tool': 0o700, 'C/Lib': 0o711, 'C/Bin': 0o700, 'C/Same': 0o755, 'S/Prefs': 0o600})
+            self.assertEqual((root / 'C/Bin').read_text(), 'bin-2')
+            code, report = verify(root)
+            self.assertEqual(code, 0)
+            self.assertIn('\nok 3\nchanged 3\nedited 1\nmissing 0\n', report)
+            for line in ('changed C/Tool [mode 700, signed 755]', 'changed C/Lib [mode 711, signed 755]',
+                         'changed C/Bin [mode 700, signed 755]', 'ok C/Same',
+                         'edited S/Prefs [configuration] [mode 600, signed 644]'):
+                self.assertIn(line + '\n', report)
+            # Repair restores the signed mode of an ordinary file; a
+            # configuration file's mode stays its user's.
+            code, p = op(c, 'repair', 'aros-system')
+            self.assertEqual(code, 0)
+            record = records(p)[0]
+            self.assertEqual((record['write'], record['overwrite'], record['keep']), ([], [], []))
+            self.assertEqual(record['modes'], [dict(mode='493', path=p) for p in ('C/Bin', 'C/Lib', 'C/Tool')])
+            self.assertEqual(run_plan(c, p), (0, COMMITTED))
+            lib.apkg_plan_free(p)
+            self.assertEqual({p: mode_of(root / p) for p in ('C/Tool', 'C/Lib', 'C/Bin', 'S/Prefs')},
+                             {'C/Tool': 0o755, 'C/Lib': 0o755, 'C/Bin': 0o755, 'S/Prefs': 0o600})
+            self.assertIn('\nok 6\nchanged 0\nedited 1\nmissing 0\n', verify(root)[1])
+            lib.apkg_close(c)
+
+    def test_install_gives_an_identical_unowned_file_its_signed_mode(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, c = system_root(d, populate={'C/Wait': 'wait'})
+            (root / 'C/Wait').chmod(0o600)
+            record = apply(self, c, system([folder('C'), moded('C/Wait', 'wait', 0o755)]))
+            self.assertEqual((record['write'], record['taken'], record['modes']), ([], [], [dict(mode='493', path='C/Wait')]))
+            self.assertEqual(mode_of(root / 'C/Wait'), 0o755)
+            lib.apkg_close(c)
+
+    def prepared(self, d):
+        root, c = system_root(d)
+        apply(self, c, system(self.OLD))
+        code, p, subject = plan(c, system(self.NEW, version='2.0'), 'upgrade')
+        self.assertEqual(code, 0, subject)
+        code, a = approve(c, p)
+        return root, c, p, a
+
+    def test_an_interrupted_mode_change_rolls_forward(self):
+        # Decision, file replaced, mode set, all system steps, state published.
+        for point in (4, 203, 210, 206, 5):
+            with self.subTest(point=point), tempfile.TemporaryDirectory() as d:
+                root, c, p, a = self.prepared(d)
+                pid = os.fork()
+                if pid == 0:
+                    lib.apkg_test_fault_after(point, 2, 0)
+                    execute(c, p, a)
+                    os._exit(98)
+                self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 99)
+                self.assertEqual(root_state(c), PENDING)
+                self.assertEqual(mode_of(root / 'C/Wait'), 0o755 if point in (210, 206, 5) else 0o644)
+                self.assertEqual(recover(c), (0, COMMITTED))
+                self.assertEqual((mode_of(root / 'C/Wait'), mode_of(root / 'C/Run')), (0o755, 0o755))
+                self.assertIn('\nok 3\nchanged 0\nedited 0\nmissing 0\n', verify(root)[1])
+                self.assertEqual(recover(c), (0, 0))
+                lib.apkg_close(c)
+
+    def test_a_file_edited_while_pending_keeps_its_mode_and_is_recorded(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, c, p, a = self.prepared(d)
+            lib.apkg_test_fault(203, 1)
+            self.assertEqual(execute(c, p, a), (RECOVERY, NEEDS_RECOVERY))
+            lib.apkg_test_fault(0, 0)
+            (root / 'C/Wait').write_text('edited while pending')
+            self.assertEqual(recover(c), (0, COMMITTED))
+            self.assertEqual(mode_of(root / 'C/Wait'), 0o644)
+            history = [h for h in Path(d).iterdir() if '.apkg-history.' in h.name and (h / 'kept').exists()]
+            self.assertEqual([(h / 'kept').read_text() for h in history], ['C/Wait\n'])
+            lib.apkg_close(c)
+
+    def test_a_record_from_before_modes_still_recovers(self):
+        # A transaction an older client decided and left pending.
+        with tempfile.TemporaryDirectory() as d:
+            root, c = system_root(d)
+            apply(self, c, system(self.OLD))
+            code, p, subject = plan(c, system([folder('C'), moded('C/Wait', 'wait', 0o644),
+                                               moded('C/Run', 'run-2', 0o644)], version='2.0'), 'upgrade')
+            self.assertEqual(records(p)[0]['modes'], [])
+            code, a = approve(c, p)
+            lib.apkg_test_fault(4, 1)
+            self.assertEqual(execute(c, p, a), (RECOVERY, NEEDS_RECOVERY))
+            lib.apkg_test_fault(0, 0)
+            journal = Path(str(root) + '.apkg-transaction')
+            document = (journal / 'plan').read_bytes()
+            self.assertEqual(document.count(b'"modes":[],'), 1)
+            document = document.replace(b'"modes":[],', b'')
+            (journal / 'plan').write_bytes(document)
+            (journal / 'plan-sha').write_text(hashlib.sha256(document).hexdigest())
+            self.assertEqual(recover(c), (0, COMMITTED))
+            self.assertEqual((root / 'C/Run').read_text(), 'run-2')
+            lib.apkg_close(c)
+
+
 def install_plan_refused(c, s):
     data = descriptor(name='late')
     code, pkg = package(c, data, sign(data))
@@ -1569,9 +1741,9 @@ class SystemStore(unittest.TestCase):
             store.mkdir()
             done = clients.cli(*update, '--target', TARGET, '--yes', '--store', store)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            # Beside the root: its archived journals, nothing else.
+            # Beside the root: the journal of its newest change, nothing else.
             beside = sorted(x.name.rsplit('.', 1)[0] for x in d.iterdir() if x.name.startswith('root.'))
-            self.assertEqual(beside, ['root.apkg-history', 'root.apkg-history'])
+            self.assertEqual(beside, ['root.apkg-history'])
             # Inside the root: the state and the system's own files.
             self.assertEqual(sorted(x.name for x in root.iterdir()), ['.apkg', 'C', 'S'])
             self.assertEqual(sorted(x.name for x in (root / '.apkg').iterdir()), ['state'])
@@ -1634,6 +1806,55 @@ class SystemStore(unittest.TestCase):
             done, text = confirmed(self, 'repair', root, 'aros-system', '--store', store)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertEqual((root / 'C/Copy').read_text(), 'copy-1')
+
+    def test_prune_drops_the_journals_that_rollback_can_no_longer_use(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            root, update = self.channel(d)
+            self.assertEqual(clients.cli(*update, '--target', TARGET, '--yes').returncode, 0)
+            state = (root / '.apkg/state').read_bytes()
+            # Each committed change drops the journals it ended.
+            current = histories(root)
+            self.assertEqual(len(current), 1)
+            self.assertEqual((root.parent / current[0] / 'new-state').read_bytes(), state)
+            # One that a commit could not drop: the result of an earlier package change.
+            earlier = json.loads(state)
+            self.assertGreater(int(earlier['body']['package_generation']), 1)
+            earlier['body']['package_generation'] = '1'
+            ended = root.parent / (root.name + '.apkg-history.' + 'ef' * 16)
+            (ended / 'old-0/Drawer').mkdir(parents=True)
+            (ended / 'old-0/Drawer/program').write_text('an old version')
+            (ended / 'new-state').write_bytes(json.dumps(earlier, sort_keys=True, separators=(',', ':')).encode())
+            # A removal that was cut short, and things that only look like a journal.
+            cut = root.parent / (root.name + '.apkg-pruned.' + 'ab' * 16)
+            (cut / 'old-0/Drawer').mkdir(parents=True)
+            (cut / 'old-0/Drawer/program').write_text('left behind')
+            unreadable = root.parent / (root.name + '.apkg-history.' + 'cd' * 16)
+            unreadable.mkdir()
+            other = root.parent / (root.name + '.apkg-history.notes')
+            other.mkdir()
+            (ended / 'old-0/Drawer/locked').mkdir()
+            (ended / 'old-0/Drawer/locked/file').write_text('in a read-only drawer')
+            (ended / 'old-0/Drawer/locked').chmod(0o500)
+            # The same journal name under another root is not this root's.
+            foreign = root.parent / ('other.apkg-history.' + 'ef' * 16)
+            foreign.mkdir()
+            done = clients.cli('prune', root)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertFalse(ended.exists())
+            self.assertTrue(foreign.exists())
+            self.assertEqual([p.name for p in root.parent.glob(root.name + '.apkg-pruned.*')], [])
+            self.assertEqual(histories(root), sorted(current + [unreadable.name, other.name]))
+            self.assertFalse(cut.exists())
+            self.assertEqual((root / '.apkg/state').read_bytes(), state)
+            self.assertEqual(clients.cli('prune', root).returncode, 0)
+            # A removed journal of this root is out of date; another name was never one.
+            code, c = open_ctx(root, 1)
+            self.assertEqual(op(c, 'rollback', str(ended))[0], 8)
+            self.assertEqual(op(c, 'rollback', str(foreign) + 'x')[0], 1)
+            self.assertEqual(op(c, 'rollback', str(root.parent / ('other.apkg-history.' + 'ab' * 16)))[0], 1)
+            lib.apkg_close(c)
+            self.assertEqual(clients.cli('verify', root, 'aros-system').returncode, 0)
 
     def test_prune_refuses_under_a_pending_transaction(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1745,8 +1966,10 @@ class SystemStore(unittest.TestCase):
             self.assertFalse(Path(str(root) + '.apkg-objects').exists())
             (store / 'objects' / ('ab' * 32)).write_bytes(b'x')
             files, size = C.c_uint64(), C.c_uint64()
+            self.assertEqual(len(histories(root)), 1)
             self.assertEqual(lib.apkg_store_prune(c, C.byref(files), C.byref(size), None), 0)
             self.assertEqual((files.value, size.value), (1, 1))
+            self.assertEqual(len(histories(root)), 1)
             self.assertEqual([x.name for x in (store / 'objects').iterdir()], [hashlib.sha256(b'copy-1').hexdigest()])
             lib.apkg_close(c)
             code, reader = open_ctx(root, 0, store=store)

@@ -24,8 +24,9 @@
 #include "linktext.h"
 
 /* The places with text. */
-/* LK_PREFS: the selected Software Source in Preferences. */
-enum { LK_ABOUT, LK_RELEASE, LK_DETAIL, LK_PKGABOUT, LK_CONFIRM, LK_STATUS, LK_PREFS, LK_AREAS };
+/* LK_PREFS: the selected Software Source in Preferences. LK_SIMILAR: the
+   projects a project index answered (pm_similar.h). */
+enum { LK_ABOUT, LK_RELEASE, LK_DETAIL, LK_PKGABOUT, LK_CONFIRM, LK_STATUS, LK_PREFS, LK_SIMILAR, LK_AREAS };
 
 typedef struct {
     /* The main window's status line, set as it is: what links report there

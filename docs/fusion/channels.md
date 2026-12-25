@@ -353,7 +353,8 @@ CHANNEL/.publish.lock
 
 Archive transfer uses 64 KiB chunks, with length and SHA-256 checks during copy.
 Channel metadata is bounded to 16 MiB, the engine's object limit; a signature
-envelope to 16 KiB. Objects and metadata files are flushed and
+envelope to 16 KiB. A publication that would exceed it is refused;
+[retire old builds](#retiring-old-builds) to make room. Objects and metadata files are flushed and
 published exclusively; existing immutable files must match instead of being
 replaced. Parent directories are flushed, including on retry. A partial,
 unreferenced snapshot may have missing files after process death; retry fills
@@ -385,6 +386,65 @@ native DOS or power-loss durability.
 Process death may leave owned private validation directories or unpublished
 `.incoming-*`/`.current-*` files. Retry ignores unrelated preparations; it never
 guesses that another writer has died or performs automatic garbage collection.
+
+## Retiring old builds
+
+A snapshot embeds the full descriptor of every build it lists and is bounded
+to 16 MiB, so a channel that only grows is eventually refused: a system
+package lists its whole inventory, about 1 MB per build. The producer retires
+builds explicitly:
+
+```sh
+tools/apkg-channel ARCHIVE --directory CHANNEL --id CHANNEL-ID --sign KEY --keep N
+tools/apkg-channel --directory CHANNEL --id CHANNEL-ID --sign KEY --keep N
+```
+
+With `--keep N` the next snapshot lists only the N newest builds of each
+authority/name/target; the first form publishes `ARCHIVE` in the same
+snapshot, the second only retires. Builds are ordered as clients order them:
+by version (numbers compared as numbers, a `-test`, `-preview` or `-rc`
+pre-release before its release, then a `-rN` rebuild), then by revision. A
+group whose builds have no defined order, such as `2.0-test1` beside
+`2.0-rc1`, is not retired: the command refuses and nothing changes. A build
+that would itself be retired at once is refused rather than published.
+
+Retirement is a publication like any other, under the writer lock: the new
+snapshot is signed with the channel key, verified, retained, and `current`
+moves to it with the sequence advanced by one. Afterwards the archives that
+the new snapshot no longer references are removed from `archives/`, including
+those left by a retirement that stopped between its commit and its removals;
+only names of the form `SHA-256.pkg` are considered. A publication without
+`--keep` never removes an archive. When nothing is to be retired and the
+archive is already published unchanged, the result is `changed: false` and
+the sequence stays, as for any idempotent retry. With `--keep` the JSON
+result adds `retired` (name, target, version and revision of each retired
+build) and `archives_removed`. Older snapshot directories stay, immutable;
+the archives they name may be gone.
+
+What clients rely on is unaffected:
+
+- Selection, `channel-update`, the [mirror](#verified-mirror) and
+  [system staging](system-staging.md) take the newest trusted build of a
+  package for the root's target, which every group keeps as long as its
+  newest builds are signed by keys the clients trust. `update=current` and
+  `system=current` compare that build with the installed one.
+- Replay floors only require the sequence not to go back; retirement advances
+  it.
+- [Publication days](publication-news.md) of a new build come from the
+  related builds of the previous head. Each kept build already carries the
+  earliest day of the builds before it, so the first days survive the
+  retirement of the build they were first recorded on.
+- Publication news compares the newest build of each group between two
+  snapshots, so retiring older builds reports nothing.
+- Rollback and repair of an installed build use the root's own store and
+  history, not the channel. Repair of a build whose objects the store lost,
+  and the recovery of a transaction left pending with missing objects, fetch
+  that build's archive from the endpoint they are given: they need the build
+  still listed there. A staged system update carries its build in its own
+  mirror and does not depend on the publisher. Keep at least the builds that
+  installations may still be applying (`--keep 2` or more).
+- A reader that fetched the previous snapshot just before the retirement may
+  find a retired archive gone; it reads the channel again.
 
 ## One TOML publishing command
 
@@ -598,6 +658,51 @@ A fetch has no total time limit; on a host, curl ends a transfer slower than
 one byte per second for a minute. Redirects stop at five and never leave HTTPS.
 On success the size and SHA-256 are printed on standard error. The same call
 is `apkg_client_fetch` in the client API.
+
+## Project search
+
+`apkg discover WORDS... [--service TEMPLATE] [--json]` asks a project index
+which projects resemble the words and lists what it answers. It is not part of
+installation: no root, channel or trust policy is involved, a row installs
+nothing, and it names a project and the page it lives on.
+
+No index is built in. `TEMPLATE` is an `http://` or `https://` URL holding
+`{searchTerms}` once, as an OpenSearch description gives it; without
+`--service` it is read from the `APKG_DISCOVER` variable (on AROS
+`ENV:APKG_DISCOVER`, kept across restarts by `SetEnv SAVE`). With neither, the
+command refuses with status 5 and sends nothing. The words are percent-encoded
+as UTF-8, at most 400 bytes, and leave the machine only to that address.
+
+The index answers with JSON: an array of objects, or an object whose `items`
+is one. Of each object `full_name` or `name`, `description`, `url`,
+`platforms` and `score` (0 to 1) are read; other members are ignored. The
+answer is read by the [tolerant reader](../../src/apkg/loose_json.c), never by
+the reader of signed documents, and is limited to 1 MiB. At most 50 rows are
+kept and the rest are counted.
+
+Nothing the index sends is trusted. Every text becomes one line of printable
+ASCII: typographic dashes and quotes take their plain forms, other characters
+outside ASCII a question mark, control characters a space. An address is kept
+only when it is an `http://` or `https://` URL without spaces, quotes,
+credentials or a fragment. `--json` prints the rows as one canonical array
+with the members `description`, `name`, `platforms`, `score` (0 to 100 as
+text, or null) and `url`. The same call is `apkg_client_discover` in the
+client API.
+
+PkgManager makes the same call from a window of its own: **Similar...** under
+the list, or **Catalogue > Similar projects...**. The field starts with the
+words of the Search field, or else the selected application's name; opening
+the window sends nothing, and **Search** or Return sends the words. The window
+names the host they go to. Each project is listed with its name, how alike
+the index found it, its platforms, its description and the address of its
+page as a link, opened through `openurl.library` like every link of the
+program. The rows are not part of the catalogue: PkgManager compares them with
+nothing and installs none of them. The index is the same `APKG_DISCOVER`
+template, read at each search and at most 511 characters long; without one the
+window says how to set it and sends nothing. The request runs in the program's
+one worker, so a search waits for an operation under way, and it cannot be
+cancelled once sent. `PkgManager --similar WORDS` opens the window and searches
+at the start.
 
 ## Source-bound approved plans
 

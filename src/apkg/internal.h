@@ -3,6 +3,7 @@
 #ifndef APKG_INTERNAL_H
 #define APKG_INTERNAL_H
 #include "apkg.h"
+#include "pkg_fs.h"
 #include "pkg_sha256.h"
 #include <stddef.h>
 #include <stdlib.h>
@@ -126,6 +127,13 @@ apkg_status ak_stream_hash(const char *, uint64_t *, char[65],
                            unsigned char[64], size_t *);
 apkg_status ak_blob_path(apkg_ctx *, const char *, char *);
 apkg_status ak_blob_check(apkg_ctx *, const char *, uint64_t, const char *);
+/* Whether this context has already read the whole of `path`, or written it,
+ * and found the digest `sha`, and the file is still the same one: device,
+ * inode, size and modification time. One request goes over the same objects
+ * several times; only the first reading tells anything. Nothing is placed in
+ * a root on this alone: ak_blob_copy hashes the very bytes it writes. */
+int ak_whole(const apkg_ctx *, const char *path, const char *sha);
+void ak_whole_note(apkg_ctx *, const char *path, const char *sha);
 apkg_status ak_blob_copy(apkg_ctx *, const char *, uint64_t, const char *,
                          const char *);
 apkg_status ak_blob_inline(apkg_ctx *, const ak_json *, int);
@@ -143,6 +151,8 @@ apkg_status ak_http_path(const char *, const char *, char[AK_PATH]);
 int ak_http_url_open(const char *);
 /* A typed URL to an open file descriptor, bounded by stalls, not duration. */
 apkg_status ak_http_get_open(const char *, uint64_t, int, ak_import_progress *);
+apkg_status ak_http_get_typed(const char *, uint64_t, unsigned char **,
+                              size_t *);
 apkg_status ak_http_get(const char *, uint64_t, int, unsigned char **, size_t *,
                         ak_import_progress *);
 apkg_status ak_channel_metadata(apkg_ctx *, const apkg_channel *, uint64_t,
@@ -159,6 +169,23 @@ apkg_status ak_package_source(apkg_ctx *, const char *, const apkg_observer *,
                               apkg_package **, apkg_error **);
 int ak_text_path_valid(const char *, size_t);
 int ak_json_parse(const void *, size_t, ak_json *);
+/* JSON as other programs write it (loose_json.c): a tree of values, never
+ * used on signed input. type is one of { [ " 0 . t f n; a number keeps its
+ * text. */
+typedef struct ak_mj ak_mj;
+struct ak_mj {
+    char type;
+    char *key, *text;
+    ak_mj *child, *next;
+};
+int ak_mj_parse(const void *, size_t, ak_mj **);
+int ak_mj_parse_numbers(const void *, size_t, ak_mj **);
+void ak_mj_free(ak_mj *);
+const ak_mj *ak_mj_get(const ak_mj *object, const char *key);
+const char *ak_mj_text(const ak_mj *);
+int ak_mj_u64(const ak_mj *, uint64_t *);
+size_t ak_mj_count(const ak_mj *list);
+int ak_mj_only(const ak_mj *object, const char *const *allowed, size_t n);
 void ak_json_free(ak_json *);
 int ak_member(const ak_json *, int, const char *);
 int ak_string(const ak_json *, int, char *, size_t);
@@ -176,6 +203,8 @@ int ak_in_use(const char *tree, char *held, size_t size);
 int ak_in_use_object(const char *path);
 /* 1 when root is the SYS: of the running system. */
 int ak_running_system(const char *root);
+/* The same without the exception for the drawer this program runs from. */
+int ak_held(const char *tree, char *held, size_t size);
 char *ak_copy(const void *, size_t);
 int ak_path(char *, const char *, const char *);
 int ak_read(const char *, unsigned char **, size_t *, size_t);
@@ -294,6 +323,8 @@ int ak_store_path(const apkg_ctx *, const char *kind, char out[AK_PATH]);
 apkg_status ak_store_claim(apkg_ctx *);
 apkg_status ak_store_check(const char *store, const char *root);
 apkg_status ak_store_prune(apkg_ctx *, uint64_t *, uint64_t *);
+apkg_status ak_history_prune(apkg_ctx *, const apkg_snapshot *, uint64_t *);
+apkg_status ak_history_trim(apkg_ctx *);
 int ak_system_path_reserved(const char *);
 int ak_policy_system(const ak_json *, const char *, const char *);
 int ak_policy_permission(const ak_json *, const char *);
@@ -404,6 +435,13 @@ struct apkg_ctx {
     /* Planning input: later plans may replace unowned files that stand in
      * the way of a system package. Recorded in every such plan. */
     int takeover;
+    /* Large files this context has read whole and found to carry a digest;
+     * see ak_whole. A ring: the oldest entry goes first. */
+    struct ak_whole {
+        char sha[65];
+        struct pkg_fs_id id;
+    } whole[32];
+    unsigned whole_next;
 };
 struct apkg_snapshot {
     apkg_root_view view;

@@ -8,6 +8,9 @@
 #define _GNU_SOURCE
 #endif
 #define _POSIX_C_SOURCE 200809L
+#ifdef __AROS__
+#define __AROS_ENABLE_ALLOCA__ /* DOS inline slow-stack varargs. */
+#endif
 #include "apkg_client.h"
 #include "internal.h"
 #include "pkg_fs.h"
@@ -17,6 +20,7 @@
 #include <strings.h>
 #include <unistd.h>
 #ifdef __AROS__
+#include <alloca.h> /* DOS inline slow-stack varargs use alloca. */
 #include <dos/dos.h>
 #include <dos/dosextens.h>
 #include <proto/dos.h>

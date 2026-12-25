@@ -72,12 +72,12 @@ identity is the SHA-256 of the file.
 | Path | Live file | Decision | Plan list |
 |---|---|---|---|
 | Listed, not owned before | absent | write it | `write` |
-| | the new signed bytes | owned without a write | none |
+| | the new signed bytes | owned without a write; given the signed mode | `modes` if the mode differs |
 | | other bytes | CONFLICT without takeover | |
 | | other bytes, takeover, `config: preserve` | keep the live file; it is owned from now on | `keep` |
 | | other bytes, takeover, ordinary file | replace and own | `taken` |
-| Listed, owned before | the new signed bytes | nothing to do | none |
-| | the old signed bytes, or absent | write the new bytes | `write` |
+| Listed, owned before | the new signed bytes | no write; the mode is merged | `modes` if the mode changes |
+| | the old signed bytes, or absent | write the new bytes, with the merged mode | `write`, and `modes` if that mode is not the signed one |
 | | other bytes, `config: preserve` | keep the live file | `keep` |
 | | other bytes, ordinary file | replace with the signed bytes | `overwrite` |
 | Dropped by the new list | the old signed bytes | delete | `delete` |
@@ -118,6 +118,41 @@ anything of the list is removed; a held directory stops it with `APKG_BUSY`
 and its path. The root stays pending; recovery finishes once the path is
 moved elsewhere or released.
 
+### Modes
+
+A file's signed `mode` is part of what a version delivers, whether or not its
+bytes change: a file that keeps its bytes from one version to the next but
+gains the execute bits gets them. On AROS the mode is set through the C
+library's `chmod`, which replaces the protection with the bits the mode maps
+to: owner read, write and execute, and the group and other bits. Deletion
+stays allowed and the script, pure and archive bits are cleared, as for a
+written file. The execute bit of a command is the owner execute bit of its
+mode.
+
+Mode bits are merged one by one, the rule
+[payload metadata](payload.md#host-semantic-metadata-profile) states for
+protection bits ("changed protection bits are preserved individually"): a bit
+the live file no longer has as the old signed list gave it was changed by its
+user and stays; every other bit takes the new signed value. A user who removed the execute
+bits of a command keeps it disabled across upgrades, whether its bytes change
+or not, while a bit the new list adds still arrives. Where there is no old
+list (install, takeover) the signed mode applies.
+
+| Operation | Mode the file ends with |
+|---|---|
+| install, takeover | the signed mode |
+| upgrade, file written (`write`) or already holding the new bytes | the merged mode |
+| upgrade, file replaced (`overwrite`, `taken`) | the signed mode: the file is restored as the signed one |
+| upgrade, `keep` | unchanged: the whole file is its user's |
+| repair, ordinary file | the signed mode |
+| repair, `config: preserve` file | unchanged |
+
+Each file whose resulting mode is not what writing it with its signed mode
+would leave, or that needs no write but a mode change, is listed in `modes`
+with that mode. Repair is therefore how a mode drifted from its signed value
+(by hand, or by an earlier engine that applied modes only to written files)
+returns to it: `verify` reports such a file, and an upgrade keeps it.
+
 **Install** treats every listed path as not owned before. **Upgrade** requires
 a newer version or revision from the same authority, as for bundles.
 **Repair** uses the installed list as both old and new: missing and changed
@@ -136,23 +171,30 @@ more body field, `system`: an array with one record per package.
 
 ```json
 {"bytes":"8","clear":[],"delete":["Libs/Extras/gone.library"],"directories":[],
- "keep":["S/Startup"],"name":"aros-system","observed":"<sha256>",
- "operation":"upgrade","overwrite":["C/Copy"],"release":["Libs/old.library"],
- "rmdir":["Libs/Extras"],"taken":[],"takeover":"0","write":["C/New"]}
+ "keep":["S/Startup"],"modes":[{"mode":"493","path":"C/Wait"}],"name":"aros-system",
+ "observed":"<sha256>","operation":"upgrade","overwrite":["C/Copy"],
+ "release":["Libs/old.library"],"rmdir":["Libs/Extras"],"taken":[],"takeover":"0",
+ "write":["C/New"]}
 ```
 
 `operation` is `install`, `upgrade` or `repair`. `bytes` is the total size of
 the files to write. Every list holds root-relative paths in ascending order;
-sizes, modes and hashes of written files are those of the new descriptor in
-`new_state`. `observed` is the SHA-256 of the live observation of every path
-considered, files that need no write included.
+sizes and hashes of written files are those of the new descriptor in
+`new_state`, and so are their modes unless `modes` names the file. `modes`
+holds, in ascending path order, each file whose resulting [mode](#modes) the
+signed mode of a write would not give, as a decimal POSIX mode. `observed` is
+the SHA-256 of the live observation of every path considered (type, content
+hash and, for a file, its mode), files that need no write included. A record
+written before `modes` existed is read as one with an empty `modes`, so that a
+transaction such a client left pending still recovers.
 
 The record is a function of the old state, the new state, the takeover input
 and the live bytes. Before preparation, and again at the last boundary before
 the commit decision, execution builds it again from the live root and compares
 it with the approved bytes: any difference is `APKG_STALE` and nothing has
 been written. The presentation (`apkg_plan_format`) lists every path with its
-decision, and size, mode and SHA-256 for files to be written.
+decision, size, mode and SHA-256 for files to be written, and
+`Set mode PATH; mode DECIMAL (OCTAL)` for each file of `modes`.
 
 ## Execution and journal
 
@@ -189,13 +231,18 @@ same plan keep their staged and retained trees.
    into `.apkg-placing` in its destination directory, hashed while it is
    written, flushed, given its mode, and put in place by the engine's
    replacement primitive. A file whose bytes do not match its signed hash is
-   never put in place.
-6. After every placement, each file of `delete` that still holds its old
+   never put in place. A file that `modes` names is given that mode instead
+   of its signed one.
+6. Each file of `modes` that does not yet have its mode and still holds its
+   signed bytes gets it with `chmod`, and the file is flushed. A file with
+   other bytes was edited after the approval: its mode stays, and if the
+   transaction did not write it, it is recorded as `kept`.
+7. After every placement, each file of `delete` that still holds its old
    signed bytes is deleted, then each directory of `rmdir` is removed if it is
    empty, deepest first.
-7. Created directories receive their signed modes. A directory that had no
+8. Created directories receive their signed modes. A directory that had no
    owner write and had to be opened for a change gets its mode back.
-8. The root state is published last, by the common state publication, and the
+9. The root state is published last, by the common state publication, and the
    journal is archived. The [store is pruned](#store-and-pruning).
 
 Bytes come only from the store, which holds what the verified archive
@@ -302,7 +349,7 @@ recovery rolls forward. From `ready` until the journal is archived the root
 reads as PENDING; ordinary plans refuse with `APKG_RECOVERY_REQUIRED`.
 
 `apkg_recover` on a decided transaction whose state is not yet the new one
-runs steps 3 to 8 again. Every step is idempotent:
+runs steps 3 to 9 again. Every step is idempotent:
 
 - a path of `clear` that already has the new type is done;
 - a directory that exists is opened for writing and gets its mode at the end;
@@ -312,6 +359,7 @@ runs steps 3 to 8 again. Every step is idempotent:
   is a replacement stopped between its two renames: placing the new file
   finishes it and removes the aside;
 - a leftover `.apkg-placing` is replaced by the next attempt;
+- a file of `modes` that already has its mode is done;
 - a file to delete that no longer holds its old signed bytes stays;
 - a directory that is not empty, or already gone, stays.
 
@@ -334,7 +382,7 @@ Fault checkpoints of the test build, beside those of the
 203 file replaced, 204 all placements done, 205 after a deletion, 206 all
 system steps done before state publication, 207 after a cleared path, 208
 within the write of a temporary file, 209 between the deletions and the
-directory removals. `apkg_test_fault_after` lets a number of passes through a
+directory removals, 210 after a mode change. `apkg_test_fault_after` lets a number of passes through a
 checkpoint go by first, to stop in the middle of a list. The tests stop the
 process at each of them and at each aside step, during execution and again
 during recovery.
@@ -373,12 +421,14 @@ under `APKG_PHASE_RECOVER`, counting the files an earlier attempt finished.
 
 | Row | Meaning |
 |---|---|
-| `ok` | the signed bytes, or a listed directory that is a directory |
+| `ok` | the signed bytes with the signed mode, or a listed directory that is a directory |
 | `missing` | nothing at the path |
-| `changed` | an ordinary file with other bytes, or the wrong type |
-| `edited` | a `config: preserve` file with other bytes: a personal edit, not damage |
+| `changed` | an ordinary file with other bytes or another mode, or the wrong type |
+| `edited` | a `config: preserve` file with other bytes or another mode: a personal edit, not damage |
 
-Totals precede the rows. Files the list does not name are not reported.
+Totals precede the rows. A file that holds its signed bytes with another mode
+says so: `changed C/Wait [mode 644, signed 755]`. Files the list does not
+name are not reported.
 
 ## Store and pruning
 
@@ -414,6 +464,7 @@ under the mutation lock, refuses with `APKG_RECOVERY_REQUIRED` on a pending
 root so that a transaction never loses what it was approved with, and touches
 only regular files of the two store directories that carry the names the
 engine gives them. An interruption leaves a store that is merely less pruned.
+It also removes the [journals](journal.md) that rollback can no longer use.
 
 A committed system install, upgrade or repair prunes by itself, during
 execution or the recovery that finishes it. Nothing is lost by that: a system
@@ -535,7 +586,7 @@ These refuse with `APKG_UNSUPPORTED` and an error that names the package:
   carries `.ameta` controls.
 
 File identity is the content hash. An owned file with the signed bytes and a
-different mode is not rewritten; the mode is applied when a file is written.
+different mode is not rewritten; its mode is set in place ([modes](#modes)).
 Timestamps are not preserved. On a filesystem that does tell case apart, a
 path renamed by case only is written under its new spelling and the file under
 the old spelling is left in place, unowned.
@@ -546,7 +597,7 @@ the old spelling is left in place, unowned.
 |---|---|
 | Descriptor, state record, plan record, verification report | each within `min(max_object_bytes, max_memory_bytes / 8)`: 8 MiB with default budgets: at about 300 bytes a listed file in the plan, some 28,000 files in a system package, and about half that in a bundle, whose plan also carries the observed tree; up to the 16 MiB object ceiling with `max_memory_bytes` of 128 MiB (`--memory 128`, `apkg_client_memory`) |
 | Tokens of one canonical object | 1,048,576, and no more than half of `max_memory_bytes` holds at 16 bytes each: `APKG_LIMIT` beyond |
-| Channel snapshot (`channel.json`) | the context's object limit, 16 MiB by default; it embeds the full descriptor of every retained build, about 250 bytes and 13 tokens per listed file |
+| Channel snapshot (`channel.json`) | the context's object limit, 16 MiB by default; it embeds the full descriptor of every retained build, about 250 bytes and 13 tokens per listed file; the publisher [retires old builds](channels.md#retiring-old-builds) with `--keep` |
 | Payload of one package | 2,147,483,647 bytes (PKG/1) |
 | Path | 4,095 bytes, 32 components, printable ASCII |
 

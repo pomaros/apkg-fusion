@@ -287,6 +287,8 @@ static apkg_status recover_changes_locked(apkg_ctx *c, apkg_result *r,
      * list. A failure here leaves a larger store, nothing else. */
     if (decision && ak_member(plan, b, "system") >= 0)
         (void)ak_store_prune(c, NULL, NULL);
+    else if (decision)
+        (void)ak_history_trim(c);
 done:
     free(old);
     free(next);
