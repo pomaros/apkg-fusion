@@ -131,7 +131,12 @@ class Staging(unittest.TestCase):
         self.assertNotIn(url, record)
         self.assertEqual(self.stage().returncode, 7)
         self.assertEqual(self.pending.read_text(), record)
-        self.ok(self.boot(), 'applied')
+        applied = self.boot()
+        self.ok(applied, 'applied')
+        counts = [line.split()[2].split('/') for line in applied.stderr.splitlines()
+                  if line.startswith('[update] apply ')]
+        self.assertEqual(counts[0][0], '0')
+        self.assertEqual(counts[-1][0], counts[-1][1])
         self.updated()
         self.ok(self.boot(), 'idle')
         self.ok(self.stage(), 'current')

@@ -6,7 +6,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
+#ifdef __AROS__
+#include <aros/debug.h>
+#endif
 static int confirm(void *user, const apkg_plan *plan, const char *text) {
     const char *expected = user;
     char digest[65];
@@ -66,6 +70,44 @@ static int approve_all(void *user, const apkg_plan *plan, const char *text) {
     (void)plan;
     puts(text);
     return 1;
+}
+/* system-boot runs before there is a desktop and can place files for minutes.
+ * The system log gets the first count of each phase, then one at most every
+ * two seconds, and the last: whoever watches the start sees that it moves.
+ * Other hosts have no system log and get the lines on stderr. */
+typedef struct {
+    struct timespec last;
+    int phase, complete;
+} boot_log;
+static apkg_event_action boot_progress(void *user, const apkg_event *event) {
+    static const char *const phases[] = {"check", "fetch", "stage",
+                                         "apply", "commit", "recover"};
+    boot_log *log = user;
+    struct timespec now;
+    char line[96];
+    int complete, first = (int)event->phase != log->phase;
+    /* Files are counted beside the bytes; one of the two is enough. */
+    if (event->kind != APKG_EVENT_PROGRESS || event->total.state != APKG_KNOWN ||
+        event->unit.size != 5 || memcmp(event->unit.data, "bytes", 5) ||
+        (size_t)event->phase >= sizeof phases / sizeof *phases)
+        return APKG_CONTINUE;
+    complete = event->completed == event->total.value;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (!first && now.tv_sec - log->last.tv_sec < 2 &&
+        (!complete || log->complete))
+        return APKG_CONTINUE;
+    log->last = now;
+    log->phase = (int)event->phase;
+    log->complete = complete;
+    snprintf(line, sizeof line, "[update] %s %llu/%llu bytes\n",
+             phases[event->phase], (unsigned long long)event->completed,
+             (unsigned long long)event->total.value);
+#ifdef __AROS__
+    bug("%s", line);
+#else
+    fputs(line, stderr);
+#endif
+    return APKG_CONTINUE;
 }
 static int apkg_main(int argc, char **argv) {
     const char *base = strrchr(argv[0], '/'); base = base ? base + 1 : argv[0];
@@ -127,6 +169,10 @@ static int apkg_main(int argc, char **argv) {
         }
         apkg_system_request q = {APKG_CONTRACT_VERSION, sizeof q, argv[2],
                                   argv[3], argv[4], argv[5], NULL};
+        boot_log log = {.phase = -1};
+        apkg_observer observer = {boot_progress, &log, NULL};
+        if (!stage)
+            q.observer = &observer;
         if (stage)
             code = apkg_client_system_stage(&q, argv[6], &outcome, &e);
         else if (ak_read(argv[7], &policy, &size, AK_MAX))
